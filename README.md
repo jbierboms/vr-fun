@@ -16,6 +16,12 @@ Es gibt keinen eigenen Server. Die Seite ist rein statisch (GitHub Pages), die S
 
 Ohne Brille kann man die VR-Seite am Desktop testen: Maus ziehen = umsehen, Klick = schießen.
 
+## PC-Vorschau und Hintergrundbetrieb
+
+Oben rechts zeigt der PC die Blickrichtung des VR-Spielers samt Waffe und Schüssen. Ein grüner Punkt bedeutet, dass die Kopfposition übertragen wird. Die Vorschau wird aus den Spieldaten in 16:9 gezeichnet. Der Bildausschnitt kann von der Brille abweichen. Auf der Karte zeigt der blaue Kegel die Blickrichtung.
+
+Die Bewegung der Zombies und der Schaden laufen auf dem PC in einem Web Worker weiter, auch wenn ein anderer Tab aktiv ist. Der Raum muss geöffnet bleiben. Wenn der Browser die Seite vollständig einfriert oder der PC schläft, kann die Übertragung pausieren.
+
 ## Hosting
 
 GitHub Pages: *Settings → Pages → Deploy from a branch*, Branch wählen, Ordner `/ (root)`.
