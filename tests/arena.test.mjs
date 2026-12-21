@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { canSpawn, clearPath, medkits, move, obstacles, routesTo, walkable } from '../js/arena.js';
 import { Simulation } from '../js/simulation.js';
+import { Motion } from '../js/motion.js';
 
 test('Platzierung auf freiem Boden, auch außerhalb des alten Rings', () => {
   const head = { x: 0, z: 0 };
@@ -20,6 +21,48 @@ test('Sprint und Ausfall halten an Deckung und Außenwand', () => {
   p.x = 1.5;
   move(p, 0, 30);
   assert.ok(Math.hypot(p.x, p.z) > 13 && Math.hypot(p.x, p.z) <= 13.2);
+});
+
+test('Sprint erhöht das Tempo, Ducken senkt Blick und Tempo auch bei gedrückter Sprinttaste', () => {
+  function run(input) {
+    const motion = new Motion(), p = { x: 0, z: 0 };
+    let height;
+    for (let i = 0; i < 30; i++) height = motion.update(p, 1/60, 0, -1, input);
+    return { distance: -p.z, height };
+  }
+  const normal = run({}), fast = run({ sprint: true }), low = run({ sprint: true, crouch: true });
+  assert.ok(fast.distance > normal.distance && low.distance < normal.distance);
+  assert.ok(Math.abs(low.height + .65) < .01);
+  assert.equal(fast.height, 0);
+});
+
+test('Gehaltene Sprungtaste löst genau einen Sprung mit Landung aus', () => {
+  for (const fps of [15, 60, 144]) {
+    const motion = new Motion(), p = { x: 0, z: 0 }, sounds = [];
+    let peak = 0;
+    for (let i = 0; i < 2 * fps; i++) {
+      motion.update(p, 1/fps, 0, 0, { jump: true }, event => sounds.push(event));
+      peak = Math.max(peak, motion.feet);
+    }
+    assert.ok(peak > 1.1 && peak < 1.35);
+    assert.equal(motion.feet, 0);
+    assert.ok(motion.grounded);
+    assert.deepEqual(sounds, ['jump', 'land']);
+  }
+});
+
+test('Nur niedrige Absperrungen lassen sich mit Anlauf überspringen', () => {
+  function approach(p, x, z, jumping) {
+    const motion = new Motion();
+    for (let i = 0; i < 80; i++) {
+      motion.update(p, 1/60, x, z, { sprint: true, jump: jumping && i === 6 });
+    }
+    assert.equal(motion.feet, 0);
+    return p;
+  }
+  assert.ok(approach({ x: 2.4, z: 0 }, 1, 0, false).x < 4.8);
+  assert.ok(approach({ x: 2.4, z: 0 }, 1, 0, true).x > 6.3);
+  assert.ok(approach({ x: -3.8, z: -2 }, 0, -1, true).z >= -3.35);
 });
 
 test('Zombies erreichen Ziele auf der anderen Seite der Hindernisse', () => {

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { buildArena, makeZombie, makeWeapons } from './models.js';
+import { buildArena, makeZombie, makeWeapons, makeSleeve } from './models.js';
 import { createIndicators } from './indicators.js';
+import { cutEffects } from './cuts.js';
 import { createSlash } from './katana.js';
 
 // Die Brille und die Vorschau zeichnen dieselbe Welt aus den Spieldaten.
@@ -18,7 +19,22 @@ export function createWorld() {
 
   const gunPose = new THREE.Group();
   const models = makeWeapons();
-  const slash = createSlash(models[1], firstPerson);
+  const slash = createSlash(models[1], firstPerson, monsters, cover);
+  const sleeve = makeSleeve(firstPerson, models[1]);
+  const cuts = cutEffects(scene);
+  let assistedXR = false;
+  function swing(combo, manual, xr) {
+    equip(1);
+    assistedXR = xr;
+    slash.swing(combo, manual);
+  }
+  function cut({ id, point, plane, direction, blocked }) {
+    cuts.sparks(point, direction, blocked);
+    const target = monsters.get(id);
+    if (!target || blocked) return;
+    cuts.slice(target.mesh, point, plane, direction);
+    hit(target.mesh);
+  }
   let weapon = 2;
   gunPose.add(models[weapon]);
   function equip(slot) {
@@ -109,9 +125,8 @@ export function createWorld() {
     tracers.push({ line, duration, t: duration });
   }
 
-  function attack(slot, origin, ends, impacts = [], manual = false, combo = 1) {
+  function attack(slot, origin, ends, impacts = []) {
     equip(slot);
-    if (slot === 1) slash.swing(manual, combo, impacts.length > 0);
     effect(ends.flatMap(end => [origin, end]), 0xffde81, .11);
     const sparks = [];
     for (const point of impacts) {
@@ -120,12 +135,13 @@ export function createWorld() {
         sparks.push(point.clone().addScaledVector(v, .06), point.clone().addScaledVector(v, .13 + Math.random() * .24));
       }
     }
-    effect(sparks, slot === 1 && combo !== 3 ? 0x7efff8 : 0xffad48, .19);
+    effect(sparks, 0xffad48, .19);
     muzzle.position.copy(origin);
     kick = slot === 3 ? .27 : .12;
   }
 
-  function update(head, orientation, dt, time) {
+  function update(head, orientation, dt, time, resolve = false, xr = assistedXR) {
+    cuts.update(dt);
     animateKits(game.kits, time);
     const k = 1 - Math.exp(-18 * dt);
     for (const mon of monsters.values()) {
@@ -147,7 +163,8 @@ export function createWorld() {
     indicators(monsters, head, orientation, time, weapon);
     board.position.set(0, .87, -1.6).applyQuaternion(orientation).add(head);
     board.quaternion.copy(orientation);
-    slash.update(dt, time, weapon === 1 && gunPose.visible);
+    const events = slash.update(dt, head, weapon === 1 && gunPose.visible, xr, resolve);
+    sleeve(weapon === 1 && gunPose.visible, head, orientation);
     const gun = models[weapon];
     if (weapon === 1) {
       muzzle.intensity = 0;
@@ -159,8 +176,9 @@ export function createWorld() {
     kick = Math.max(0, kick - dt);
     scene.background.copy(sky).lerp(damageColor, flash / .3);
     flash = Math.max(0, flash - dt);
+    return events;
   }
 
-  return { scene, game, gunPose, firstPerson, cover, enemies, monsters, hit, attack, update, applyState,
+  return { scene, game, gunPose, firstPerson, cover, enemies, monsters, hit, attack, swing, cut, update, applyState,
     equip, get weapon() { return weapon; } };
 }

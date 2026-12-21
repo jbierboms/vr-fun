@@ -1,4 +1,4 @@
-import { canSpawn, medkits, routesTo } from './arena.js';
+import { canSpawn, chasePoint, medkits, routesTo } from './arena.js';
 
 // Läuft beim aktiven Schützen (auch im XR-Frame), sonst auf dem PC.
 // Der Zeitabstand der Updates bestimmt nicht die Laufgeschwindigkeit.
@@ -50,7 +50,8 @@ export class Simulation {
     }
     if (!event && !changed && !this.monsters.size) return;
     const step = SPEED * elapsed / 1000;
-    const next = this.monsters.size ? routesTo(this.head) : null;
+    const goal = chasePoint(this.head);
+    const next = this.monsters.size ? routesTo(goal) : null;
     for (const [id, m] of this.monsters) {
       let left = step;
       while (left > 0) {
@@ -58,7 +59,7 @@ export class Simulation {
         if (!target) break;
         const dx = target.x - m.x, dz = target.z - m.z;
         const distance = Math.hypot(dx, dz);
-        if (target === this.head && distance <= HIT_R + left) {
+        if (target === goal && distance <= HIT_R + left) {
           this.monsters.delete(id);
           this.hp -= 10;
           if (!this.hp) this.monsters.clear();

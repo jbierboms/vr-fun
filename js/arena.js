@@ -23,9 +23,25 @@ export const obstacles = [
 
 export const medkits = [{ x: -7, z: -7.6 }, { x: 7, z: 7.6 }, { x: 0, z: 5.9 }];
 
-export function walkable(x, z, margin = BODY) {
+export function walkable(x, z, margin = BODY, feet = 0) {
   return x * x + z * z <= (RADIUS - margin) ** 2 && !obstacles.some(b =>
-    x > b.left - margin && x < b.right + margin && z > b.near - margin && z < b.far + margin);
+    (b.type !== 'rail' || feet < b.h) && x > b.left - margin && x < b.right + margin &&
+    z > b.near - margin && z < b.far + margin);
+}
+
+export function railAt(p) {
+  return obstacles.find(b => b.type === 'rail' && p.x > b.left - BODY && p.x < b.right + BODY &&
+    p.z > b.near - BODY && p.z < b.far + BODY);
+}
+
+// Zombies can reach up from the closest side when the player is on a barrier.
+export function chasePoint(head) {
+  const rail = railAt(head);
+  if (!rail) return head;
+  const { x, z } = head;
+  return rail.w > rail.d
+    ? { x, z: z < rail.z ? rail.near - BODY : rail.far + BODY }
+    : { x: x < rail.x ? rail.left - BODY : rail.right + BODY, z };
 }
 
 export function canSpawn(x, z, head) {
@@ -33,12 +49,12 @@ export function canSpawn(x, z, head) {
 }
 
 // Kurze Schritte und getrennte Achsen lassen Spieler an Kisten entlanggleiten.
-export function move(p, dx, dz) {
+export function move(p, dx, dz, feet = 0) {
   const count = Math.ceil(Math.hypot(dx, dz) / .12);
   for (let i = 0; i < count; i++) {
     const x = p.x + dx / count, z = p.z + dz / count;
-    if (walkable(x, p.z)) p.x = x;
-    if (walkable(p.x, z)) p.z = z;
+    if (walkable(x, p.z, BODY, feet)) p.x = x;
+    if (walkable(p.x, z, BODY, feet)) p.z = z;
   }
 }
 

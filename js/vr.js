@@ -5,7 +5,9 @@ import { move } from './arena.js';
 import { desktopControls } from './controls.js';
 import { makeAvatar } from './models.js';
 import { Simulation } from './simulation.js';
-import { weapons, strike, playAttack, enableAudio } from './weapons.js';
+import { weapons, fire } from './weapons.js';
+import { playAttack, bladeSound, enableAudio, footSound } from './sound.js';
+import { Motion } from './motion.js';
 import { joinHost } from './net.js';
 
 export function startVR(hud, code) {
@@ -18,7 +20,7 @@ export function startVR(hud, code) {
   master.model.visible = false;
   scene.add(master.model);
   const masterPos = new THREE.Vector3(), masterTarget = new THREE.Vector3();
-  let masterYaw = 0, masterActive = false;
+  let masterYaw = 0, masterActive = false, masterLift = 0;
   const headPos = new THREE.Vector3(0, 1.6, 0);
   let playing = false;
   const simulation = new Simulation(headPos, state => {
@@ -32,6 +34,7 @@ export function startVR(hud, code) {
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(window.devicePixelRatio);
   renderer.setSize(innerWidth, innerHeight);
+  renderer.localClippingEnabled = true;
   renderer.xr.enabled = true;
   renderer.xr.setReferenceSpaceType('local-floor');
   document.body.appendChild(renderer.domElement);
@@ -52,7 +55,6 @@ export function startVR(hud, code) {
 
   function select(slot) {
     held = false;
-    tracking = false;
     combo = 0;
     dashUntil = 0;
     world.equip(slot);
@@ -70,9 +72,10 @@ export function startVR(hud, code) {
       <div>Raum: <b>${code}</b> · ${netStatus}</div>
       ${game.over ? '<div class="hp">GAME OVER</div>' : ''}
       <div id="weapons"></div>
-      <small>WASD laufen · Shift sprinten · Esc Maus frei<br>
-      ${world.weapon === 1 ? 'Halten für Kombo · Rechtsklick für Ausfall<br>' : 'Linksklick zum Schießen · 1–3 Waffenwahl<br>'}
-      VR: Linker Stick laufen · Griff wechselt Waffe</small>`;
+      <small>WASD · Shift sprinten · C ducken · Esc Maus frei<br>
+      Leertaste springen · 1–3 Waffenwahl<br>
+      ${world.weapon === 1 ? 'Halten für Hiebe · Rechtsklick für Ausfall<br>' : 'Linksklick zum Schießen<br>'}
+      VR: Stick drücken sprintet · A springt · B duckt</small>`;
     for (const [id, weapon] of Object.entries(weapons)) {
       const button = document.createElement('button');
       button.textContent = id + ' ' + weapon.name;
@@ -92,34 +95,67 @@ export function startVR(hud, code) {
     feedbackUntil = performance.now() + duration;
   }
   const readyAt = [0, 0, 0, 0];
-  let held = false, tracking = false;
-  function attack(origin, dir, manual = false) {
+  let held = false;
+
+  function pulse(amount, duration) {
+    gunController?.userData.source?.gamepad?.hapticActuators?.[0]?.pulse?.(amount, duration);
+  }
+
+  function scoreHit(id) {
+    const hit = { t: 'hit', id };
+    if (playing) simulation.update(hit);
+    else conn?.send(hit);
+  }
+
+  function attack(origin, dir) {
     const now = performance.now();
     const slot = world.weapon, weapon = weapons[slot];
     if (game.over || now < readyAt[slot]) return;
+    if (slot === 1) {
+      combo = now - lastCut < 620 ? combo % 3 + 1 : 1;
+      lastCut = now;
+      readyAt[1] = now + (combo === 3 ? 295 : weapon.cooldown);
+      const xr = renderer.xr.isPresenting;
+      world.swing(combo, false, xr);
+      conn?.send({ t: 'swing', combo, xr });
+      return;
+    }
+    combo = 0;
     readyAt[slot] = now + weapon.cooldown;
     const muzzle = gunPose.localToWorld(new THREE.Vector3(0, 0, -weapon.length));
-    if (slot === 1) {
-      combo = now - lastCut < 520 ? combo % 3 + 1 : 1;
-      lastCut = now;
-    } else combo = 0;
-    const { ids, ends, impacts } = strike(world, headPos, origin, dir, combo);
+    const { ids, ends, impacts } = fire(world, origin, dir);
     if (ids.length > 0) {
-      const title = combo === 3 ? 'Rundhieb' : slot === 1 ? 'Schnitt' : 'Treffer';
-      showFeedback(title + (ids.length > 1 ? ' × ' + ids.length : ''), 390);
+      showFeedback('Treffer' + (ids.length > 1 ? ' × ' + ids.length : ''), 390);
       controls.reticle.classList.add('hit');
     }
-    for (const id of ids) {
-      const hit = { t: 'hit', id };
-      if (playing) simulation.update(hit);
-      else conn?.send(hit);
+    for (const id of ids) scoreHit(id);
+    world.attack(slot, muzzle, ends, impacts);
+    playAttack(slot, ids.length > 0);
+    conn?.send({ t: 'shot', weapon: slot, o: muzzle.toArray(), ends: ends.map(p => p.toArray()),
+      impacts: impacts.map(p => p.toArray()), e: ends[0].toArray() });
+    pulse(weapon.vibration, slot === 3 ? 115 : 45);
+  }
+
+  function bladeEvents(events) {
+    let sounded = false;
+    for (const e of events) {
+      if (e.type === 'swing') {
+        conn?.send({ t: 'swing', combo: 1, xr: true, manual: true });
+      } else if (e.type === 'air') {
+        bladeSound(e);
+      } else {
+        const { id, point, plane, direction, blocked } = e;
+        // Schnitt vor dem neuen Spielstand senden, solange die andere Seite den Gegner noch hat.
+        conn?.send({ t: 'cut', id, p: point.toArray(), n: plane.toArray(), d: direction.toArray(), blocked });
+        world.cut(e);
+        if (!sounded) {
+          bladeSound(e);
+          pulse(blocked ? .65 : .95, blocked ? 34 : 62);
+          sounded = true;
+        }
+        if (!blocked) scoreHit(id);
+      }
     }
-    world.attack(slot, muzzle, ends, impacts, manual, combo);
-    playAttack(slot, ids.length > 0, combo);
-    conn?.send({ t: 'shot', weapon: slot, manual, combo, o: muzzle.toArray(), ends: ends.map(p => p.toArray()),
-      impacts: impacts.map(p => p.toArray()), e: (ends[0] || muzzle).toArray() });
-    const power = slot === 1 ? (ids.length ? .95 : combo === 3 ? .48 : .24) : weapon.vibration;
-    gunController?.userData.source?.gamepad?.hapticActuators?.[0]?.pulse?.(power, slot === 3 ? 115 : 45);
   }
 
   // ---------- VR-Controller ----------
@@ -137,7 +173,7 @@ export function startVR(hud, code) {
     });
     c.addEventListener('disconnected', () => {
       if (c.userData.source?.handedness === 'left') leftPad = null;
-      if (gunController === c) { gunController = null; held = tracking = false; }
+      if (gunController === c) { gunController = null; held = false; }
     });
     c.addEventListener('squeezestart', cycle);
     c.addEventListener('selectstart', () => {
@@ -153,29 +189,11 @@ export function startVR(hud, code) {
     c.addEventListener('selectend', () => { if (c === gunController) held = false; });
   }
 
-  const tip = new THREE.Vector3(), lastTip = new THREE.Vector3(), aim = new THREE.Vector3();
-  let swinging = false;
-  function katanaInput(dt) {
-    if (!renderer.xr.isPresenting || !gunPose.visible || world.weapon !== 1) {
-      tracking = false;
-      return;
-    }
-    // Aus der unveränderten Controller-Pose messen, nie aus der Schlaganimation.
-    tip.set(.23, .58, -.69).applyQuaternion(gunPose.quaternion).add(gunPose.position);
-    const speed = tracking && dt > 0 && dt < .1 ? tip.distanceTo(lastTip) / dt : 0;
-    if (held) {
-      attack(gunPose.position, aim.set(0, 0, -1).applyQuaternion(gunPose.quaternion));
-    } else if (speed > 1.65 && !swinging) {
-      swinging = true;
-      attack(gunPose.position, aim.subVectors(tip, headPos).normalize(), true);
-    }
-    if (speed < .85) swinging = false;
-    lastTip.copy(tip);
-    tracking = true;
-  }
+  const aim = new THREE.Vector3();
 
   // ---------- Maus, Tastatur und Fortbewegung ----------
-  let dashUntil = 0, dashReady = 0, dashHit = false;
+  let dashUntil = 0, dashReady = 0, dashHit = false, dashDistance = 0;
+  const xrMotion = new Motion();
   const dashDir = new THREE.Vector3(), view = new THREE.Vector3();
   function desktopAttack() {
     headPos.copy(camera.position);
@@ -188,36 +206,40 @@ export function startVR(hud, code) {
     dashUntil = now + 145;
     dashReady = now + 1050;
     dashHit = false;
-    readyAt[1] = dashUntil - 55;
+    dashDistance = 2;
+    readyAt[1] = dashUntil - 100;
   }
   const controls = desktopControls(renderer.domElement, camera,
     () => !renderer.xr.isPresenting, desktopAttack, dash);
   renderer.xr.addEventListener('sessionstart', () => {
     controls.unlock();
+    xrMotion.feet = controls.motion.feet;
     rig.position.set(headPos.x, 0, headPos.z);
   });
   renderer.xr.addEventListener('sessionend', () => {
     rig.position.set(0, 0, 0);
-    camera.position.set(headPos.x, 1.6, headPos.z);
+    controls.motion.feet = xrMotion.feet;
+    camera.position.set(headPos.x, 1.6 + xrMotion.feet, headPos.z);
     held = false;
   });
 
   function moveXR(pose, dt) {
     const { position, orientation } = pose.transform;
     headQ.set(orientation.x, orientation.y, orientation.z, orientation.w);
-    headPos.y = position.y;
-    move(headPos, position.x + rig.position.x - headPos.x, position.z + rig.position.z - headPos.z);
-    if (leftPad && !game.over) {
-      const axes = leftPad.axes;
-      const x = axes.at(-2) || 0, z = axes.at(-1) || 0;
-      const length = Math.hypot(x, z);
-      if (length > .17) {
-        view.set(0, 0, -1).applyQuaternion(headQ).setY(0).normalize();
-        const scale = Math.min(dt, .06) * 2.45 / Math.max(1, length);
-        move(headPos, (-view.z * x - view.x * z) * scale, (view.x * x - view.z * z) * scale);
-      }
-    }
-    rig.position.set(headPos.x - position.x, 0, headPos.z - position.z);
+    move(headPos, position.x + rig.position.x - headPos.x, position.z + rig.position.z - headPos.z, xrMotion.feet);
+    const axes = leftPad?.axes;
+    let x = axes?.at(-2) || 0, z = axes?.at(-1) || 0;
+    if (game.over || Math.hypot(x, z) < .17) x = z = 0;
+    view.set(0, 0, -1).applyQuaternion(headQ).setY(0).normalize();
+    const buttons = gunController?.userData.source?.gamepad?.buttons;
+    const offset = xrMotion.update(headPos, dt, -view.z*x - view.x*z, view.x*x - view.z*z, {
+      sprint: !!leftPad?.buttons[3]?.pressed,
+      jump: !game.over && !!buttons?.[4]?.pressed,
+      crouch: !!buttons?.[5]?.pressed,
+      xr: true,
+    }, footSound);
+    headPos.y = position.y + offset;
+    rig.position.set(headPos.x - position.x, offset, headPos.z - position.z);
     rig.updateMatrixWorld(true);
   }
 
@@ -236,6 +258,7 @@ export function startVR(hud, code) {
         masterTarget.fromArray(msg.p);
         if (!masterActive) masterPos.copy(masterTarget);
         masterYaw = msg.yaw;
+        masterLift = msg.lift || 0;
       }
       masterActive = !!msg.p;
       return;
@@ -276,8 +299,7 @@ export function startVR(hud, code) {
     const stamp = performance.now();
     feedback.hidden = renderer.xr.isPresenting || stamp >= feedbackUntil;
     if (feedback.hidden) controls.reticle.classList.remove('hit');
-    controls.reticle.classList.toggle('charged', world.weapon === 1 && combo === 2 && stamp - lastCut < 520);
-    controls.reticle.classList.toggle('cooling', world.weapon === 1 && stamp < dashReady);
+    if (world.weapon === 1) controls.reticle.hidden = true;
     if (renderer.xr.isPresenting) {
       const pose = frame?.getViewerPose(renderer.xr.getReferenceSpace());
       if (pose) moveXR(pose, dt);
@@ -285,22 +307,36 @@ export function startVR(hud, code) {
       if (gunPose.visible) {
         gunController.getWorldPosition(gunPose.position);
         gunController.getWorldQuaternion(gunPose.quaternion);
+        if (held && world.weapon === 1) attack(gunPose.position, aim);
       }
     } else {
-      if (stamp < dashUntil && !game.over) {
-        const step = Math.min(dt, .04) * 15;
-        move(camera.position, dashDir.x * step, dashDir.z * step);
+      if (dashUntil && dashDistance > 0 && !game.over) {
+        // Vor dem ersten Körper abbremsen, damit die Schneide ihn noch erreichen kann.
+        let step = Math.max(0, dashDistance - Math.max(0, dashUntil - stamp) * 2/145);
+        for (const { mesh } of world.monsters.values()) {
+          const dx = mesh.position.x - camera.position.x, dz = mesh.position.z - camera.position.z;
+          const ahead = dx*dashDir.x + dz*dashDir.z;
+          if (ahead <= 0 || Math.abs(dx*dashDir.z - dz*dashDir.x) > .6) continue;
+          step = Math.min(step, Math.max(0, ahead - 1.24));
+        }
+        dashDistance -= step;
+        move(camera.position, dashDir.x * step, dashDir.z * step, controls.motion.feet);
       }
       headPos.copy(camera.position);
       headQ.copy(camera.quaternion);
       gunPose.visible = true;
-      gunPose.position.set(.13, -.15, -.26).applyQuaternion(headQ).add(headPos);
+      const motion = controls.motion;
+      const sway = motion.grounded ? Math.min(1, Math.hypot(motion.vx, motion.vz) / 4) : 0;
+      const phase = motion.step * Math.PI;
+      gunPose.position.set(.13 + Math.sin(phase)*.014*sway,
+        -.15 + Math.cos(phase*2)*.012*sway - .008*motion.vy,
+        -.26 + .012*sway).applyQuaternion(headQ).add(headPos);
       gunPose.quaternion.copy(headQ).multiply(desktopAim);
     }
     if (playing) simulation.update();
-    katanaInput(dt);
+
     if (!renderer.xr.isPresenting && world.weapon === 1) {
-      if (!dashHit && dashUntil && stamp >= dashUntil - 55) {
+      if (!dashHit && dashUntil && stamp >= dashUntil - 100) {
         desktopAttack();
         dashHit = true;
       } else if (controls.held) desktopAttack();
@@ -308,12 +344,14 @@ export function startVR(hud, code) {
     }
     masterPos.lerp(masterTarget, 1 - Math.exp(-25 * dt));
     master.model.visible = masterActive && masterPos.distanceTo(headPos) > .62;
-    if (master.model.visible) master.pose(masterPos, masterYaw, dt);
-    world.update(headPos, headQ, dt, now / 1000);
+    if (master.model.visible) master.pose(masterPos, masterYaw, dt, masterLift);
+    const events = world.update(headPos, headQ, dt, now / 1000, !game.over, renderer.xr.isPresenting);
+    if (events.length) bladeEvents(events);
 
     if (conn?.open && now - lastPose >= 49) {
       lastPose = now;
       conn.send({
+        lift: renderer.xr.isPresenting ? xrMotion.feet : controls.motion.feet,
         t: 'pose', weapon: world.weapon, h: headPos.toArray(), q: headQ.toArray(),
         g: gunPose.visible ? gunPose.position.toArray() : null,
         gq: gunPose.quaternion.toArray(),

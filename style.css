@@ -43,9 +43,7 @@ body { background: radial-gradient(ellipse at center, #20394c, #060d17); }
 #reticle, #mouseHint, #combat { position: fixed; pointer-events: none; left: 50%; transform: translate(-50%, -50%); }
 #reticle { top: 50%; width: 16px; height: 16px; border: 1.5px solid white; border-radius: 50%; box-shadow: 0 0 3px #000b; }
 #reticle::after { content: ''; position: absolute; inset: 6px; background: white; border-radius: 50%; }
-#reticle.cooling { border-color: #95a6b0; }
 #reticle.valid { border-color: #41ffbf; }
-#reticle.charged { border-color: #ffc661; box-shadow: 0 0 9px #ffa91c; }
 #reticle.hit { border-color: #ff7b5c; transform: translate(-50%, -50%) scale(1.35); }
 #mouseHint, #combat { font-weight: 650; color: #fff; padding: 6px 12px; background: #081421db; border-radius: 5px; text-align: center; }
 #mouseHint { top: 63%; font-size: 14px; }

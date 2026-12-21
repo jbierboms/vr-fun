@@ -1,8 +1,11 @@
 import * as THREE from 'three';
-import { move } from './arena.js';
+import { Motion } from './motion.js';
+import { enableAudio, footSound } from './sound.js';
 
 export function desktopControls(canvas, camera, enabled, attack, special) {
   const keys = new Set();
+  const motion = new Motion();
+  let jumpRequested = false;
   const reticle = document.createElement('div');
   reticle.id = 'reticle';
   document.body.appendChild(reticle);
@@ -18,6 +21,7 @@ export function desktopControls(canvas, camera, enabled, attack, special) {
     keys.clear();
     dragging = null;
     held = false;
+    jumpRequested = false;
   }
   function unlock() {
     reset();
@@ -40,7 +44,12 @@ export function desktopControls(canvas, camera, enabled, attack, special) {
   addEventListener('blur', reset);
   document.addEventListener('visibilitychange', reset);
   addEventListener('keydown', e => {
-    if (!enabled() || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!enabled() || e.metaKey || e.altKey) return;
+    if (e.ctrlKey && !e.code.startsWith('Control')) return;
+    if (e.code === 'Space') {
+      e.preventDefault();
+      if (!e.repeat) jumpRequested = true;
+    }
     keys.add(e.code);
     if (e.code.startsWith('Arrow')) e.preventDefault();
   });
@@ -48,6 +57,7 @@ export function desktopControls(canvas, camera, enabled, attack, special) {
   canvas.addEventListener('contextmenu', e => { if (enabled()) e.preventDefault(); });
   canvas.addEventListener('mousedown', e => {
     if (!enabled()) return;
+    enableAudio();
     if (e.button === 2) { special?.(); return; }
     if (e.button !== 0) return;
     if (!locked() && !fallback) { capture(); return; }
@@ -78,12 +88,15 @@ export function desktopControls(canvas, camera, enabled, attack, special) {
     const dt = Math.min(delta, .065);
     const axis = (pos, neg) => Number(keys.has(pos)) - Number(keys.has(neg));
     look(axis('ArrowRight', 'ArrowLeft') * dt * 810, axis('ArrowDown', 'ArrowUp') * dt * 620);
-    if (!canMove) return;
-    const x = axis('KeyD', 'KeyA'), z = axis('KeyS', 'KeyW');
-    const speed = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 5.6 : 3.5;
-    const scale = dt * speed / Math.max(1, Math.hypot(x, z));
-    move(camera.position, (x * Math.cos(yaw) + z * Math.sin(yaw)) * scale,
-      (z * Math.cos(yaw) - x * Math.sin(yaw)) * scale);
+    const x = canMove ? axis('KeyD', 'KeyA') : 0, z = canMove ? axis('KeyS', 'KeyW') : 0;
+    camera.position.y = 1.6 + motion.update(camera.position, dt,
+      x * Math.cos(yaw) + z * Math.sin(yaw), z * Math.cos(yaw) - x * Math.sin(yaw), {
+        sprint: keys.has('ShiftLeft') || keys.has('ShiftRight'),
+        crouch: keys.has('KeyC') || keys.has('ControlLeft') || keys.has('ControlRight'),
+        jump: canMove && (jumpRequested || keys.has('Space')),
+      }, footSound);
+    jumpRequested = false;
+    camera.updateMatrixWorld();
   }
-  return { update, unlock, capture, reticle, get held() { return held; }, get yaw() { return yaw; } };
+  return { update, unlock, capture, reticle, motion, get held() { return held; }, get yaw() { return yaw; } };
 }

@@ -19,14 +19,16 @@ export function startHost(hud) {
   let netStatus = 'Verbinde mit Signaling-Server…';
 
   const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.localClippingEnabled = true;
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   document.body.appendChild(renderer.domElement);
   const walker = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, .05, 100);
   walker.position.set(0, 1.65, 8);
   const hunter = makeAvatar(0x219cdc);
   const master = makeAvatar(0x9d58f6);
-  scene.add(hunter.model, master.model);
-  let roaming = false;
+  scene.add(hunter.model, master.model, gunPose);
+  const grip = new THREE.Vector3();
+  let roaming = false, hunterLift = 0;
   const camera = new THREE.OrthographicCamera();
   camera.position.set(0, 50, 0);
   camera.up.set(0, 0, -1);
@@ -38,6 +40,7 @@ export function startHost(hud) {
   preview.innerHTML = '<header>VR-Vorschau <span>Warte auf Spieler</span></header>';
   const previewStatus = preview.querySelector('span');
   const monitor = new THREE.WebGLRenderer({ antialias: true });
+  monitor.localClippingEnabled = true;
   monitor.setPixelRatio(Math.min(devicePixelRatio, 1.5));
   preview.appendChild(monitor.domElement);
   document.body.appendChild(preview);
@@ -135,6 +138,7 @@ export function startHost(hud) {
       showState(msg);
     } else if (msg.t === 'pose') {
       head.fromArray(msg.h);
+      hunterLift = msg.lift || 0;
       if (msg.q) headQ.fromArray(msg.q);
       if (msg.g && msg.gq) {
         gun.fromArray(msg.g);
@@ -151,10 +155,15 @@ export function startHost(hud) {
       if (previewStatus.textContent !== label) previewStatus.textContent = label;
     } else if (msg.t === 'hit' && !remotePlay) {
       simulation.update(msg);
+    } else if (msg.t === 'swing' && !document.hidden) {
+      world.swing(msg.combo, msg.manual, msg.xr);
+    } else if (msg.t === 'cut' && !document.hidden) {
+      world.cut({ id: msg.id, blocked: msg.blocked, point: new THREE.Vector3().fromArray(msg.p),
+        plane: new THREE.Vector3().fromArray(msg.n), direction: new THREE.Vector3().fromArray(msg.d) });
     } else if (msg.t === 'shot' && !document.hidden) {
       world.attack(msg.weapon || 2, new THREE.Vector3().fromArray(msg.o),
         (msg.ends || [msg.e]).map(p => new THREE.Vector3().fromArray(p)),
-        msg.impacts?.map(p => new THREE.Vector3().fromArray(p)), msg.manual, msg.combo);
+        msg.impacts?.map(p => new THREE.Vector3().fromArray(p)));
     }
   }
 
@@ -235,7 +244,7 @@ export function startHost(hud) {
   }
   addEventListener('keydown', e => {
     if (e.altKey || e.ctrlKey || e.metaKey || e.repeat) return;
-    if (e.code === 'Space') { e.preventDefault(); if (!game.over) randomSpawn(); }
+    if (e.code === 'Space' && !roaming) { e.preventDefault(); if (!game.over) randomSpawn(); }
     if (e.code === 'KeyR') restart();
     if (e.code === 'KeyM') setMode(!roaming);
     if (!roaming && ['KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(e.code)) setMode(true);
@@ -260,7 +269,7 @@ export function startHost(hud) {
       <div class="hp">Schütze · HP: ${game.hp}</div>
       <div>Abschüsse: ${game.score} · Monster: ${state.m.length}</div>
       ${game.over ? '<div><b>Schütze besiegt!</b><br><button id="restart">Neustart (R)</button></div>' :
-        '<small>' + (roaming ? 'WASD · Shift zum Sprinten<br>Auf den Boden zielen und klicken' : 'Klick auf freien Boden<br>Leertaste für zufällige Position') + '</small>'}
+        '<small>' + (roaming ? 'WASD · Shift sprinten · C ducken<br>Leertaste springen<br>Auf den Boden zielen und klicken' : 'Klick auf freien Boden<br>Leertaste für zufällige Position') + '</small>'}
       <button id="mode">${roaming ? 'Zur Karte' : 'Mitlaufen'} · M</button>`;
     hud.querySelector('#mode').onclick = () => setMode(!roaming);
     hud.querySelector('.status').textContent = netStatus;
@@ -277,7 +286,7 @@ export function startHost(hud) {
     const dt = clock.getDelta();
     controls.update(dt);
     if (roaming && conn?.open && now - lastMaster >= 50) {
-      conn.send({ t: 'master', p: walker.position.toArray(), yaw: controls.yaw });
+      conn.send({ t: 'master', p: walker.position.toArray(), yaw: controls.yaw, lift: controls.motion.feet });
       lastMaster = now;
     }
     const k = 1 - Math.exp(-32 * dt);
@@ -291,7 +300,7 @@ export function startHost(hud) {
     viewCone.position.set(eye.position.x, .04, eye.position.z);
     eye.getWorldDirection(dir);
     viewCone.rotation.y = Math.atan2(-dir.x, -dir.z);
-    gunLine.visible = gunPose.visible;
+    gunLine.visible = gunPose.visible && world.weapon !== 1;
     if (gunLine.visible) {
       dir.set(0, 0, -1).applyQuaternion(gunPose.quaternion);
       const p = gunPose.position;
@@ -301,12 +310,17 @@ export function startHost(hud) {
       pos.needsUpdate = true;
     }
     for (const [id, ring] of rings) {
-      const p = world.monsters.get(id).mesh.position;
+      // Das Schnitt-Ereignis kann einen Frame vor dem nächsten Spielstand eintreffen.
+      const enemy = world.monsters.get(id);
+      ring.visible = !!enemy;
+      if (!enemy) continue;
+      const p = enemy.mesh.position;
       ring.position.set(p.x, .03, p.z);
     }
 
-    hunter.pose(eye.position, viewCone.rotation.y, dt);
-    master.pose(walker.position, controls.yaw, dt);
+    gunPose.children[0].getWorldPosition(grip);
+    hunter.pose(eye.position, viewCone.rotation.y, dt, hunterLift, gunPose.visible ? grip : null);
+    master.pose(walker.position, controls.yaw, dt, controls.motion.feet);
     hunter.model.visible = roaming && walker.position.distanceTo(eye.position) > .62;
     master.model.visible = false;
     if (roaming) {
@@ -317,7 +331,10 @@ export function startHost(hud) {
     scene.fog = roaming ? fog : null;
     markers.visible = !roaming;
     world.firstPerson.visible = false;
+    const showWeapon = gunPose.visible;
+    gunPose.visible = showWeapon && hunter.model.visible;
     renderer.render(scene, roaming ? walker : camera);
+    gunPose.visible = showWeapon;
     hunter.model.visible = ghost.visible = false;
     master.model.visible = roaming && walker.position.distanceTo(eye.position) > .6;
 

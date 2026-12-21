@@ -1,8 +1,34 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
-import { obstacles, medkits, RADIUS } from './arena.js';
+import { obstacles, medkits, railAt, RADIUS } from './arena.js';
+
+const loader = new GLTFLoader();
+const [katanaFile, operatorFile] = await Promise.all(['katana', 'operator'].map(name =>
+  loader.loadAsync(new URL(`../assets/${name}.glb?v=5`, import.meta.url).href)));
+
+// Reflektierte Lichtbänder für polierten Stahl und Visier.
+function studio() {
+  const w = 128, h = 64, data = new Float32Array(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const stripe = Math.cos(6 * Math.PI * x / w + y * .025);
+    const v = .11 + y / h * .33 + (stripe > .94 ? 2.2 : stripe > .77 ? .55 : 0) +
+      (Math.abs(y - 43) < 3 ? 1.6 : 0);
+    data.set([v * .77, v * .91, v, 1], (y * w + x) * 4);
+  }
+  const map = new THREE.DataTexture(data, w, h, THREE.RGBAFormat, THREE.FloatType);
+  map.mapping = THREE.EquirectangularReflectionMapping;
+  map.needsUpdate = true;
+  return map;
+}
+const reflections = studio();
+for (const file of [katanaFile, operatorFile]) {
+  file.scene.traverse(obj => {
+    if (obj.isMesh && obj.material.metalness > .2) obj.material.envMap = reflections;
+  });
+}
 
 // Einmal erzeugte, kachelbare Oberflächen. Auf beiden Geräten dieselbe Körnung.
 function surface(size, paint) {
@@ -242,101 +268,8 @@ export function makeWeapons() {
     ...[-1, 1].map(s => [0xffae51, .008, .005, .006, s * .022, .036, .005]),
   ]));
 
-  return { 1: makeKatana(), 2: gun, 3: shotgun };
+  return { 1: katanaFile.scene.clone(), 2: gun, 3: shotgun };
 }
-
-function makeKatana() {
-  const katana = new THREE.Group();
-  // Polierter Stahl mit gewellter Härtelinie, dunklem Rücken und heller Schneide.
-  const polish = surface(512, (g, r) => {
-    const gradient = g.createLinearGradient(0, 0, 512, 0);
-    for (const [at, color] of [[0, '#faffff'], [.24, '#bdebf4'], [.32, '#63859e'],
-      [.63, '#c2d5e6'], [.69, '#485977'], [.86, '#203550'], [.9, '#e1efff'], [1, '#586880']]) {
-      gradient.addColorStop(at, color);
-    }
-    g.fillStyle = gradient; g.fillRect(0, 0, 512, 512);
-    for (let y = 0; y < 512; y++) {
-      const t = y * Math.PI / 256;
-      const x = 119 + 35 * Math.sin(t * 3) + 10 * Math.cos(t * 8);
-      g.fillStyle = '#458397'; g.fillRect(x, y, 170 - x, 1);
-      g.fillStyle = '#d7feff'; g.fillRect(x - 9, y, 9, 1);
-    }
-    for (let i = 0; i < 4300; i++) {
-      g.fillStyle = i % 2 ? '#06162614' : '#ffffff18';
-      g.fillRect(r() * 512, r() * 512, 1, r() * 120);
-    }
-  });
-  polish.repeat.y = 3;
-  const blade = new THREE.BufferGeometry();
-  const vertices = [], uvs = [], indices = [];
-  for (let i = 0; i <= 40; i++) {
-    const t = i / 40;
-    const width = .022 * (1 - .25 * t) * Math.min(1, (1 - t) * 11);
-    const bend = .046 * t * t;
-    for (const side of [-1, 1]) {
-      vertices.push(bend + side * width, .105 + .81 * t, 0);
-      uvs.push((side + 1) / 2, t);
-    }
-    const a = i * 2;
-    if (i) indices.push(a - 2, a - 1, a, a, a - 1, a + 1);
-  }
-  blade.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
-  blade.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  blade.setIndex(indices);
-  blade.computeVertexNormals();
-  const face = new THREE.Mesh(blade, new THREE.MeshStandardMaterial({
-    map: polish, roughness: .22, metalness: .22, side: THREE.DoubleSide,
-    emissiveMap: polish, emissive: 0x7bafc3, emissiveIntensity: .5,
-  }));
-  const cuttingEdge = [];
-  for (let i = 0; i <= 40; i++) cuttingEdge.push(new THREE.Vector3().fromArray(vertices, 6 * i));
-  face.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(cuttingEdge), 40, .0017, 5),
-    new THREE.MeshBasicMaterial({ color: 0xbaffff })));
-  katana.add(face);
-
-  const braid = surface(256, (g, r) => {
-    g.fillStyle = '#0a1322'; g.fillRect(0, 0, 256, 256);
-    for (let y = 0; y < 256; y += 6) for (let x = 0; x < 256; x += 6) {
-      g.fillStyle = '#566073'; g.fillRect(x, y, 3, 3);
-    }
-    for (let i = -4; i < 6; i++) for (const side of [-1, 1]) {
-      for (let j = -14; j <= 14; j++) {
-        g.strokeStyle = Math.abs(j) > 11 ? '#491323' : j % 3 ? '#c72f38' : '#ff6a50';
-        g.beginPath(); g.moveTo(0, 64 * i + j); g.lineTo(256, 64 * i + j + 128 * side); g.stroke();
-      }
-    }
-    grit(g, r, 5000, 2);
-  });
-  braid.repeat.y = 2.5;
-  const gold = new THREE.MeshStandardMaterial({ color: 0xffb54c, metalness: .38, roughness: .34 });
-  const enamel = new THREE.MeshStandardMaterial({ color: 0x1b2535, metalness: .28 });
-  function cylinder(radius, height, y, material) {
-    const piece = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, height, 32), material);
-    piece.position.y = y;
-    katana.add(piece);
-  }
-  cylinder(.017, .265, -.06, new THREE.MeshStandardMaterial({ map: braid }));
-  cylinder(.018, .014, -.194, gold);
-  cylinder(.018, .009, .063, gold);
-  cylinder(.055, .009, .08, enamel);
-  cylinder(.023, .03, .099, gold);
-  for (const radius of [.03, .054]) {
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(radius, .0028, 6, 40), gold);
-    rim.rotation.x = Math.PI / 2;
-    rim.position.y = .079;
-    katana.add(rim);
-  }
-  const inlay = new THREE.Mesh(new THREE.OctahedronGeometry(.006), gold);
-  for (let i = 0; i < 10; i++) {
-    const ornament = inlay.clone();
-    const a = i * Math.PI / 5;
-    ornament.position.set(.042 * Math.sin(a), .075, .042 * Math.cos(a));
-    ornament.rotation.y = a;
-    katana.add(ornament);
-  }
-  return katana;
-}
-
 
 function furnish(scene) {
   const scuffs = surface(128, (g, r) => {
@@ -421,34 +354,101 @@ function furnish(scene) {
   return { cover, animateKits };
 }
 
+// Position der Manschette an den Handschuh binden, auch bei schnellen Seitenwechseln.
+export function makeSleeve(parent, sword) {
+  const sleeve = new THREE.Group();
+  const forearm = new THREE.Mesh(new THREE.CylinderGeometry(.04, .063, 1, 16),
+    new THREE.MeshStandardMaterial({ color: 0x182637, roughness: .8 }));
+  forearm.position.y = -.5;
+  const plates = parts(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .43, metalness: .21 }), [
+    [0x111823, .089, .10, .086, 0, -.10, 0],
+    [0x415772, .099, .48, .094, 0, -.48, 0],
+    [0x257fb6, .108, .22, .102, 0, -.68, 0],
+  ], .014);
+  sleeve.add(forearm, plates);
+  parent.add(sleeve);
+  const up = new THREE.Vector3(0, 1, 0), direction = new THREE.Vector3();
+  return function update(active, head, orientation) {
+    sleeve.visible = active;
+    if (!active) return;
+    sword.localToWorld(sleeve.position.set(.03, -.021, .014));
+    direction.set(.27, -.43, .04).applyQuaternion(orientation).add(head);
+    direction.subVectors(sleeve.position, direction);
+    sleeve.scale.y = Math.min(.51, direction.length());
+    sleeve.quaternion.setFromUnitVectors(up, direction.normalize());
+  };
+}
+
+const contactShade = surface(64, g => {
+  const ramp = g.createRadialGradient(32, 32, 4, 32, 32, 32);
+  ramp.addColorStop(0, '#020711ed');
+  ramp.addColorStop(.52, '#0207118c');
+  ramp.addColorStop(1, '#02071100');
+  g.fillStyle = ramp;
+  g.fillRect(0, 0, 64, 64);
+});
+
 export function makeAvatar(color) {
-  const model = new THREE.Group();
-  const armor = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .58 });
-  const torso = parts(armor, [
-    [0x243145, .5, .67, .32, 0, .96, 0],
-    [color, .59, .39, .37, 0, 1.17, 0],
-    [color, .415, .42, .42, 0, 1.58, 0],
-    [0x172431, .43, .18, .16, 0, 1.59, -.15],
-    ...[-1, 1].map(s => [0x263953, .15, .16, .52, .31 * s, 1.19, -.19]),
-  ], .035);
-  torso.add(parts(glow, [[0x8cfff9, .34, .05, .02, 0, 1.6, -.236]]));
-  model.add(torso);
-  const legs = [-1, 1].map(s => {
-    const leg = parts(armor, [[0x324355, .2, .64, .22, 0, -.32, 0],
-      [0x162435, .22, .15, .29, 0, -.61, -.034]], .02);
-    leg.position.set(s * .14, .69, 0);
-    model.add(leg);
-    return leg;
+  const model = operatorFile.scene.clone();
+  const shadow = new THREE.Mesh(new THREE.PlaneGeometry(1.33, 1.06),
+    new THREE.MeshBasicMaterial({ map: contactShade, transparent: true, depthWrite: false }));
+  shadow.rotation.x = -Math.PI / 2;
+  model.add(shadow);
+  const part = name => model.getObjectByName(name);
+  const hips = part('Hips'), chest = part('Chest'), head = part('Helmet');
+  const limbs = ['L', 'R'].map(side => ({
+    arm: part('Arm' + side), forearm: part('Forearm' + side),
+    thigh: part('Thigh' + side), shin: part('Shin' + side), foot: part('Boot' + side),
+  }));
+  model.traverse(o => {
+    if (o.material?.name === 'Team') {
+      o.material = o.material.clone();
+      o.material.color.setHex(color);
+    }
   });
-  let step = 0;
-  function pose(position, yaw, dt) {
-    const speed = Math.min(1, Math.hypot(model.position.x - position.x, model.position.z - position.z) / Math.max(dt * 3, .01));
-    step += dt * 10;
-    model.position.set(position.x, 0, position.z);
+  const shoulder = new THREE.Vector3(), axis = new THREE.Vector3(), down = new THREE.Vector3(0, -1, 0);
+  const local = new THREE.Quaternion();
+  let step = 0, speed = 0, height = 0, breath = 0;
+  function pose(position, yaw, dt, lift = 0, grip = null) {
+    const distance = Math.hypot(model.position.x - position.x, model.position.z - position.z);
+    const k = 1 - Math.exp(-19 * dt);
+    height += (lift - height) * k;
+    const crouch = THREE.MathUtils.clamp((1.6 + height - position.y) / .64, 0, 1);
+    speed += (Math.min(1.7, distance / Math.max(dt * 3.5, .01)) - speed) * k;
+    step += Math.min(.25, distance) * 2.45;
+    const ground = railAt(position)?.h || 0;
+    const air = THREE.MathUtils.clamp((height - ground) * 4, 0, 1);
+    shadow.position.y = ground - height + (ground ? .04 : .018);
+    shadow.material.opacity = 1 - air * .58;
+    const stride = Math.sin(step) * Math.min(1, speed) * (1 - air);
+    model.position.set(position.x, height, position.z);
     model.rotation.y = yaw;
-    legs[0].rotation.x = Math.sin(step) * speed * .52;
-    legs[1].rotation.x = -legs[0].rotation.x;
-    torso.position.y = Math.abs(legs[0].rotation.x) * .075 + position.y - 1.6;
+    breath += dt * (2.6 + speed);
+    const knee = .08 + 1.05*crouch;
+    hips.position.y = .105 + .784*Math.cos(knee) - .064*Math.abs(stride);
+    chest.position.y = .13 + .007*Math.sin(breath);
+    chest.rotation.x = -.48*crouch - .09*speed;
+    chest.rotation.y = stride * .11;
+    head.rotation.x = -chest.rotation.x;
+    for (let i = 0; i < 2; i++) {
+      const { arm, forearm, thigh, shin, foot } = limbs[i];
+      const side = i ? -1 : 1;
+      const bend = knee + air*(i ? .68 : .34)*(1 - crouch);
+      thigh.rotation.x = bend + (.54 - .26*crouch)*stride*side;
+      shin.rotation.x = -2*bend - Math.max(0, -stride*side)*.46;
+      foot.rotation.x = -thigh.rotation.x - shin.rotation.x;
+      arm.rotation.set(-.42*stride*side - .22, 0, .13*side);
+      forearm.rotation.x = .55 + .3*speed;
+      if (grip && side === 1) {
+        arm.getWorldPosition(shoulder);
+        chest.getWorldQuaternion(local).invert();
+        axis.copy(grip).sub(shoulder).applyQuaternion(local);
+        const angle = Math.acos(THREE.MathUtils.clamp(axis.length() / .64, .02, 1));
+        arm.quaternion.setFromUnitVectors(down, axis.normalize());
+        arm.rotateX(-angle);
+        forearm.rotation.x = angle * 2;
+      }
+    }
   }
   return { model, pose };
 }
