@@ -4,13 +4,21 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Monster Arena</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=3">
   <script type="importmap">
   {
     "imports": {
       "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
       "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
-      "peerjs": "https://cdn.jsdelivr.net/npm/peerjs@1.5.4/+esm"
+      "peerjs": "https://cdn.jsdelivr.net/npm/peerjs@1.5.4/+esm",
+      "./js/host.js": "./js/host.js?v=3",
+      "./js/vr.js": "./js/vr.js?v=3",
+      "./js/models.js": "./js/models.js?v=3",
+      "./js/world.js": "./js/world.js?v=3",
+      "./js/indicators.js": "./js/indicators.js?v=3",
+      "./js/katana.js": "./js/katana.js?v=3",
+      "./js/weapons.js": "./js/weapons.js?v=3",
+      "./js/simulation.js": "./js/simulation.js?v=3"
     }
   }
   </script>
@@ -19,7 +27,7 @@
   <div id="menu" class="panel">
     <h1>Monster Arena</h1>
     <p>PC spawnt Monster, VR-Spieler schießt.</p>
-    <button id="btnHost">PC: Monster-Meister (Raum erstellen)</button>
+    <button id="btnHost">PC: Monster-Meister mit VR-Vorschau</button>
     <div class="row">
       <input id="codeInput" maxlength="4" placeholder="CODE" autocomplete="off">
       <button id="btnVR">VR: Beitreten</button>
@@ -27,6 +35,6 @@
     <p id="menuStatus"></p>
   </div>
   <div id="hud" class="panel" hidden></div>
-  <script type="module" src="js/main.js"></script>
+  <script type="module" src="js/main.js?v=3"></script>
 </body>
 </html>

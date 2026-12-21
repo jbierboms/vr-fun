@@ -2,12 +2,16 @@ import * as THREE from 'three';
 import { createHost, randomCode } from './net.js';
 import { SPAWN_R } from './models.js';
 import { createWorld } from './world.js';
+import { Simulation } from './simulation.js';
+import { weapons } from './weapons.js';
 
 export function startHost(hud) {
   const world = createWorld();
   const { scene, game, gunPose } = world;
-  const simulation = new Worker(new URL('./simulation.js', import.meta.url));
-  let state = { t: 'state', m: [], ...game };
+  const head = new THREE.Vector3(0, 1.6, 0);
+  const simulation = new Simulation(head, showState);
+  let state = simulation.snapshot();
+  let remotePlay = false;
   let conn = null;
   let code = randomCode();
   let netStatus = 'Verbinde mit Signaling-Server…';
@@ -20,30 +24,33 @@ export function startHost(hud) {
   camera.up.set(0, 0, -1);
   camera.lookAt(0, 0, 0);
 
-  const preview = document.createElement('div');
+  // Ein eigenes Canvas bleibt unabhängig von der Größe und Auflösung der Karte.
+  const preview = document.createElement('aside');
   preview.id = 'preview';
-  preview.innerHTML = '<span>VR-SICHT</span>';
+  preview.innerHTML = '<header>VR-Vorschau <span>Warte auf Spieler</span></header>';
+  const previewStatus = preview.querySelector('span');
+  const monitor = new THREE.WebGLRenderer({ antialias: true });
+  monitor.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+  preview.appendChild(monitor.domElement);
   document.body.appendChild(preview);
   const eye = new THREE.PerspectiveCamera(70, 16 / 9, .05, 100);
-  const head = new THREE.Vector3(0, 1.6, 0);
   const headQ = new THREE.Quaternion();
   const gun = new THREE.Vector3(), gunQ = new THREE.Quaternion();
   eye.position.copy(head);
   gunPose.visible = false;
-  let bounds;
 
   function resize() {
     const a = innerWidth / innerHeight;
     renderer.setSize(innerWidth, innerHeight);
-    bounds = preview.getBoundingClientRect();
+    const width = preview.clientWidth || 320;
+    monitor.setSize(width, Math.round(width * 9 / 16));
+    const bounds = preview.getBoundingClientRect();
     // Bei schmalen Fenstern bleibt der Spawn-Ring unterhalb der Anzeigen.
     const topInset = a < 1.45 ? Math.min(innerHeight * .33, Math.max(130, bounds.bottom)) : 0;
     const scale = 26 / Math.min(innerWidth, innerHeight - topInset);
     const w = innerWidth * scale / 2, h = (innerHeight - topInset) * scale / 2;
     Object.assign(camera, { left: -w, right: w, top: h + topInset * scale, bottom: -h, near: .1, far: 100 });
     camera.updateProjectionMatrix();
-    eye.aspect = bounds.width / bounds.height;
-    eye.updateProjectionMatrix();
   }
   resize();
   addEventListener('resize', resize);
@@ -69,11 +76,10 @@ export function startHost(hud) {
   danger.visible = false;
   const rings = new Map();
 
-  // Netzwerk und Spiellogik laufen unabhängig vom Rendern des PC-Tabs.
-  simulation.onmessage = ({ data }) => {
+  function showState(data) {
     const countChanged = state.m.length !== data.m.length;
     state = data;
-    if (conn?.open) conn.send(data);
+    if (!remotePlay && conn?.open) conn.send(data);
     if (world.applyState(data) || countChanged) renderHud();
     for (const [id, ring] of rings) {
       if (!world.monsters.has(id)) { markers.remove(ring); rings.delete(id); }
@@ -86,12 +92,37 @@ export function startHost(hud) {
       rings.set(id, ring);
     }
     if (game.over) ghost.visible = false;
-  };
+  }
+
+  function command(event) {
+    if (remotePlay && conn?.open) conn.send(event);
+    else simulation.update(event);
+  }
+
+  function resumeHost() {
+    if (remotePlay) simulation.load(state);
+    remotePlay = false;
+  }
+
+  function tick() {
+    if (!remotePlay) simulation.update();
+  }
+  setInterval(tick, 50);
 
   function onMessage(msg) {
-    if (msg.t === 'pose') {
+    if (msg.t === 'play' && !remotePlay) {
+      simulation.update();
+      remotePlay = true;
+      conn.send({ t: 'play', state });
+    } else if (msg.t === 'pause' && remotePlay) {
+      resumeHost();
+      preview.classList.remove('live');
+      previewStatus.textContent = 'Letzte Blickrichtung';
+      conn.send(state);
+    } else if (msg.t === 'state' && remotePlay) {
+      showState(msg);
+    } else if (msg.t === 'pose') {
       head.fromArray(msg.h);
-      simulation.postMessage({ t: 'head', x: head.x, z: head.z });
       if (msg.q) headQ.fromArray(msg.q);
       if (msg.g && msg.gq) {
         gun.fromArray(msg.g);
@@ -103,10 +134,15 @@ export function startHost(hud) {
         gunPose.visible = true;
       } else gunPose.visible = false;
       preview.classList.toggle('live', !!msg.q);
-    } else if (msg.t === 'hit') {
-      simulation.postMessage({ t: 'hit', id: msg.id });
+      world.equip(msg.weapon);
+      const label = msg.q ? 'Live · ' + weapons[world.weapon].name : 'VR-Seite neu laden';
+      if (previewStatus.textContent !== label) previewStatus.textContent = label;
+    } else if (msg.t === 'hit' && !remotePlay) {
+      simulation.update(msg);
     } else if (msg.t === 'shot' && !document.hidden) {
-      world.shot(new THREE.Vector3().fromArray(msg.o), new THREE.Vector3().fromArray(msg.e));
+      world.attack(msg.weapon || 2, new THREE.Vector3().fromArray(msg.o),
+        (msg.ends || [msg.e]).map(p => new THREE.Vector3().fromArray(p)),
+        msg.impacts?.map(p => new THREE.Vector3().fromArray(p)), msg.manual);
     }
   }
 
@@ -115,6 +151,7 @@ export function startHost(hud) {
       onReady: () => { netStatus = 'Warte auf VR-Spieler…'; renderHud(); },
       onConn: (c) => {
         conn?.close();
+        resumeHost();
         conn = c;
         netStatus = 'VR-Spieler verbunden';
         renderHud();
@@ -123,8 +160,10 @@ export function startHost(hud) {
         c.on('close', () => {
           if (conn !== c) return;
           conn = null;
+          resumeHost();
           gunPose.visible = false;
           preview.classList.remove('live');
+          previewStatus.textContent = 'Warte auf Spieler';
           netStatus = 'VR-Spieler getrennt. Warte…';
           renderHud();
         });
@@ -139,9 +178,9 @@ export function startHost(hud) {
   }
 
   function spawnAt(angle) {
-    if (!game.over) simulation.postMessage({ t: 'spawn', x: Math.cos(angle) * SPAWN_R, z: Math.sin(angle) * SPAWN_R });
+    if (!game.over) command({ t: 'spawn', x: Math.cos(angle) * SPAWN_R, z: Math.sin(angle) * SPAWN_R });
   }
-  function restart() { simulation.postMessage({ t: 'restart' }); }
+  function restart() { command({ t: 'restart' }); }
 
   // ---------- Eingabe ----------
   const raycaster = new THREE.Raycaster();
@@ -185,13 +224,14 @@ export function startHost(hud) {
   const mapColor = new THREE.Color(0x0b121e);
   const sky = scene.background, fog = scene.fog;
   renderer.setAnimationLoop((now) => {
+    tick();
     const dt = clock.getDelta();
     const k = 1 - Math.exp(-32 * dt);
     eye.position.lerp(head, k);
     eye.quaternion.slerp(headQ, k);
     gunPose.position.lerp(gun, k);
     gunPose.quaternion.slerp(gunQ, k);
-    world.update(eye.position, dt, now / 1000);
+    world.update(eye.position, eye.quaternion, dt, now / 1000);
 
     player.position.set(eye.position.x, .06, eye.position.z);
     viewCone.position.set(eye.position.x, .04, eye.position.z);
@@ -211,24 +251,17 @@ export function startHost(hud) {
       ring.position.set(p.x, .03, p.z);
     }
 
-    // Zwei Kameras, ein WebGL-Kontext. Der zweite Durchgang löscht nur das kleine Fenster.
     scene.background = mapColor;
     scene.fog = null;
     markers.visible = true;
     world.firstPerson.visible = false;
-    renderer.setViewport(0, 0, innerWidth, innerHeight);
     renderer.render(scene, camera);
 
     scene.background = sky;
     scene.fog = fog;
     markers.visible = false;
     world.firstPerson.visible = true;
-    const { left, bottom, width, height } = bounds;
-    renderer.setViewport(left, innerHeight - bottom, width, height);
-    renderer.setScissor(left, innerHeight - bottom, width, height);
-    renderer.setScissorTest(true);
-    renderer.render(scene, eye);
-    renderer.setScissorTest(false);
+    monitor.render(scene, eye);
   });
 
   openRoom();

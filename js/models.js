@@ -187,7 +187,7 @@ export function makeZombie(id) {
   return { mesh, walk };
 }
 
-export function makeGun() {
+export function makeWeapons() {
   const brushed = surface(128, (g, r) => {
     g.fillStyle = '#ccd2da'; g.fillRect(0, 0, 128, 128);
     grit(g, r, 2300, 28);
@@ -219,5 +219,119 @@ export function makeGun() {
   grip.position.set(0, -.081, .012);
   grip.rotation.x = -.24;
   gun.add(slide, grip);
-  return gun;
+  // Doppellauf mit geriffeltem Vorderschaft und Messingvisier.
+  const shotgun = new THREE.Group();
+  shotgun.add(parts(steel, [
+    [0x526479, .076, .071, .224, 0, -.01, -.065],
+    [0xc46b37, .058, .062, .206, 0, -.04, -.302],
+    [0x29323e, .046, .123, .055, 0, -.082, .012],
+    [0xd48b35, .079, .02, .014, 0, -.012, .04],
+    [0x303443, .07, .017, .03, 0, .03, -.012],
+    ...Array.from({ length: 8 }, (_, i) => [0x673c2b, .061, .064, .008, 0, -.04, -.22 - .022 * i]),
+  ], .005));
+  const barrel = new THREE.CylinderGeometry(.018, .018, .46, 16).rotateX(Math.PI / 2);
+  const blueSteel = new THREE.MeshStandardMaterial({ color: 0x4d6376, metalness: .4, roughness: .3 });
+  for (const x of [-.019, .019]) {
+    const tube = new THREE.Mesh(barrel, blueSteel);
+    tube.position.set(x, .008, -.4);
+    shotgun.add(tube);
+  }
+  shotgun.add(parts(glow, [
+    [0xff8645, .009, .014, .012, 0, .028, -.60],
+    ...[-1, 1].map(s => [0xffae51, .008, .005, .006, s * .022, .036, .005]),
+  ]));
+
+  return { 1: makeKatana(), 2: gun, 3: shotgun };
+}
+
+function makeKatana() {
+  const katana = new THREE.Group();
+  // Polierter Stahl mit gewellter Härtelinie, dunklem Rücken und heller Schneide.
+  const polish = surface(512, (g, r) => {
+    const gradient = g.createLinearGradient(0, 0, 512, 0);
+    for (const [at, color] of [[0, '#faffff'], [.24, '#bdebf4'], [.32, '#63859e'],
+      [.63, '#c2d5e6'], [.69, '#485977'], [.86, '#203550'], [.9, '#e1efff'], [1, '#586880']]) {
+      gradient.addColorStop(at, color);
+    }
+    g.fillStyle = gradient; g.fillRect(0, 0, 512, 512);
+    for (let y = 0; y < 512; y++) {
+      const t = y * Math.PI / 256;
+      const x = 119 + 35 * Math.sin(t * 3) + 10 * Math.cos(t * 8);
+      g.fillStyle = '#458397'; g.fillRect(x, y, 170 - x, 1);
+      g.fillStyle = '#d7feff'; g.fillRect(x - 9, y, 9, 1);
+    }
+    for (let i = 0; i < 4300; i++) {
+      g.fillStyle = i % 2 ? '#06162614' : '#ffffff18';
+      g.fillRect(r() * 512, r() * 512, 1, r() * 120);
+    }
+  });
+  polish.repeat.y = 3;
+  const blade = new THREE.BufferGeometry();
+  const vertices = [], uvs = [], indices = [];
+  for (let i = 0; i <= 40; i++) {
+    const t = i / 40;
+    const width = .022 * (1 - .25 * t) * Math.min(1, (1 - t) * 11);
+    const bend = .046 * t * t;
+    for (const side of [-1, 1]) {
+      vertices.push(bend + side * width, .105 + .81 * t, 0);
+      uvs.push((side + 1) / 2, t);
+    }
+    const a = i * 2;
+    if (i) indices.push(a - 2, a - 1, a, a, a - 1, a + 1);
+  }
+  blade.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  blade.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  blade.setIndex(indices);
+  blade.computeVertexNormals();
+  const face = new THREE.Mesh(blade, new THREE.MeshStandardMaterial({
+    map: polish, roughness: .22, metalness: .22, side: THREE.DoubleSide,
+    emissiveMap: polish, emissive: 0x7bafc3, emissiveIntensity: .5,
+  }));
+  const cuttingEdge = [];
+  for (let i = 0; i <= 40; i++) cuttingEdge.push(new THREE.Vector3().fromArray(vertices, 6 * i));
+  face.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(cuttingEdge), 40, .0017, 5),
+    new THREE.MeshBasicMaterial({ color: 0xbaffff })));
+  katana.add(face);
+
+  const braid = surface(256, (g, r) => {
+    g.fillStyle = '#0a1322'; g.fillRect(0, 0, 256, 256);
+    for (let y = 0; y < 256; y += 6) for (let x = 0; x < 256; x += 6) {
+      g.fillStyle = '#566073'; g.fillRect(x, y, 3, 3);
+    }
+    for (let i = -4; i < 6; i++) for (const side of [-1, 1]) {
+      for (let j = -14; j <= 14; j++) {
+        g.strokeStyle = Math.abs(j) > 11 ? '#491323' : j % 3 ? '#c72f38' : '#ff6a50';
+        g.beginPath(); g.moveTo(0, 64 * i + j); g.lineTo(256, 64 * i + j + 128 * side); g.stroke();
+      }
+    }
+    grit(g, r, 5000, 2);
+  });
+  braid.repeat.y = 2.5;
+  const gold = new THREE.MeshStandardMaterial({ color: 0xffb54c, metalness: .38, roughness: .34 });
+  const enamel = new THREE.MeshStandardMaterial({ color: 0x1b2535, metalness: .28 });
+  function cylinder(radius, height, y, material) {
+    const piece = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, height, 32), material);
+    piece.position.y = y;
+    katana.add(piece);
+  }
+  cylinder(.017, .265, -.06, new THREE.MeshStandardMaterial({ map: braid }));
+  cylinder(.018, .014, -.194, gold);
+  cylinder(.018, .009, .063, gold);
+  cylinder(.055, .009, .08, enamel);
+  cylinder(.023, .03, .099, gold);
+  for (const radius of [.03, .054]) {
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(radius, .0028, 6, 40), gold);
+    rim.rotation.x = Math.PI / 2;
+    rim.position.y = .079;
+    katana.add(rim);
+  }
+  const inlay = new THREE.Mesh(new THREE.OctahedronGeometry(.006), gold);
+  for (let i = 0; i < 10; i++) {
+    const ornament = inlay.clone();
+    const a = i * Math.PI / 5;
+    ornament.position.set(.042 * Math.sin(a), .075, .042 * Math.cos(a));
+    ornament.rotation.y = a;
+    katana.add(ornament);
+  }
+  return katana;
 }

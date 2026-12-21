@@ -1,56 +1,61 @@
-// Der PC bleibt auch ohne sichtbares Canvas für Bewegung und Treffer zuständig.
+// Läuft beim aktiven Schützen (auch im XR-Frame), sonst auf dem PC.
+// Der Zeitabstand der Updates bestimmt nicht die Laufgeschwindigkeit.
 const SPEED = 1.2;
-const HIT_R = 0.7;
-const monsters = new Map();
-let nextId = 1, hp = 100, score = 0;
-let headX = 0, headZ = 0;
-let last = performance.now();
+const HIT_R = .7;
 
-function advance() {
-  const now = performance.now();
-  // Auch nach verzögerten Worker-Ticks die tatsächlich vergangene Zeit nutzen.
-  const step = SPEED * (now - last) / 1000;
-  last = now;
-  for (const [id, m] of monsters) {
-    const dx = headX - m.x, dz = headZ - m.z;
-    const distance = Math.hypot(dx, dz);
-    if (distance <= HIT_R + step) {
-      monsters.delete(id);
-      hp -= 10;
-      if (!hp) { monsters.clear(); break; }
-    } else {
-      m.x += dx * step / distance;
-      m.z += dz * step / distance;
+export class Simulation {
+  monsters = new Map();
+  hp = 100;
+  score = 0;
+  nextId = 1;
+  last = performance.now();
+
+  constructor(head, publish) {
+    this.head = head;
+    this.publish = publish;
+  }
+
+  load(state) {
+    this.monsters.clear();
+    for (const [id, x, z] of state.m) this.monsters.set(id, { x, z });
+    this.hp = state.hp;
+    this.score = state.score;
+    this.nextId = state.nextId;
+    this.last = performance.now();
+  }
+
+  snapshot() {
+    const m = Array.from(this.monsters, ([id, { x, z }]) => [id, x, z]);
+    return { t: 'state', m, hp: this.hp, score: this.score, over: !this.hp, nextId: this.nextId };
+  }
+
+  update(event) {
+    const now = performance.now();
+    const elapsed = now - this.last;
+    if (!event && (!this.monsters.size || elapsed < 45)) return;
+    this.last = now;
+    const step = SPEED * elapsed / 1000;
+    for (const [id, m] of this.monsters) {
+      const dx = this.head.x - m.x, dz = this.head.z - m.z;
+      const distance = Math.hypot(dx, dz);
+      if (distance <= HIT_R + step) {
+        this.monsters.delete(id);
+        this.hp -= 10;
+        if (!this.hp) { this.monsters.clear(); break; }
+      } else {
+        m.x += dx * step / distance;
+        m.z += dz * step / distance;
+      }
     }
+    if (event?.t === 'restart') {
+      this.monsters.clear();
+      this.hp = 100;
+      this.score = 0;
+    } else if (event?.t === 'spawn' && this.hp) {
+      this.monsters.set(this.nextId++, { x: event.x, z: event.z });
+    } else if (event?.t === 'hit' && this.monsters.delete(event.id)) {
+      this.score++;
+    }
+    this.publish(this.snapshot());
   }
 }
-
-function publish() {
-  const m = Array.from(monsters, ([id, { x, z }]) => [id, x, z]);
-  self.postMessage({ t: 'state', m, hp, score, over: hp === 0 });
-}
-
-self.onmessage = ({ data }) => {
-  if (data.t === 'head') {
-    headX = data.x;
-    headZ = data.z;
-    return;
-  }
-  advance();
-  if (data.t === 'restart') {
-    monsters.clear();
-    hp = 100;
-    score = 0;
-  } else if (data.t === 'spawn' && hp) {
-    monsters.set(nextId++, { x: data.x, z: data.z });
-  } else if (data.t === 'hit' && monsters.delete(data.id)) {
-    score++;
-  }
-  publish();
-};
-
-setInterval(() => {
-  if (!monsters.size) return;
-  advance();
-  publish();
-}, 50);

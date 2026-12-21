@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import { buildArena, makeZombie, makeGun } from './models.js';
+import { buildArena, makeZombie, makeWeapons } from './models.js';
+import { createIndicators } from './indicators.js';
+import { createSlash } from './katana.js';
 
 // Die Brille und die Vorschau zeichnen dieselbe Welt aus den Spieldaten.
 export function createWorld() {
@@ -15,8 +17,18 @@ export function createWorld() {
   scene.add(enemies, firstPerson);
 
   const gunPose = new THREE.Group();
-  const gun = makeGun();
-  gunPose.add(gun);
+  const models = makeWeapons();
+  const slash = createSlash(models[1], firstPerson);
+  let weapon = 2;
+  gunPose.add(models[weapon]);
+  function equip(slot) {
+    if (![1, 2, 3].includes(slot) || slot === weapon) return;
+    gunPose.remove(models[weapon]);
+    weapon = slot;
+    gunPose.add(models[weapon]);
+    kick = 0;
+  }
+  const indicators = createIndicators(firstPerson);
   const muzzle = new THREE.PointLight(0xffaa44, 0, 3);
   firstPerson.add(gunPose, muzzle);
   const canvas = document.createElement('canvas');
@@ -89,16 +101,31 @@ export function createWorld() {
   }
 
   const tracers = [];
-  function shot(origin, end) {
-    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([origin, end]),
-      new THREE.LineBasicMaterial({ color: 0xffe98a, transparent: true }));
+  function effect(points, color, duration) {
+    if (!points.length) return;
+    const line = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(points),
+      new THREE.LineBasicMaterial({ color, transparent: true, depthWrite: false }));
     scene.add(line);
-    tracers.push({ line, t: .14 });
-    muzzle.position.copy(origin);
-    kick = .12;
+    tracers.push({ line, duration, t: duration });
   }
 
-  function update(head, dt, time) {
+  function attack(slot, origin, ends, impacts = [], manual = false) {
+    equip(slot);
+    if (slot === 1) slash.swing(manual);
+    effect(ends.flatMap(end => [origin, end]), 0xffde81, .11);
+    const sparks = [];
+    for (const point of impacts) {
+      for (let i = 0; i < 12; i++) {
+        const v = new THREE.Vector3().randomDirection();
+        sparks.push(point.clone().addScaledVector(v, .06), point.clone().addScaledVector(v, .13 + Math.random() * .24));
+      }
+    }
+    effect(sparks, slot === 1 ? 0x7efff8 : 0xffad48, .19);
+    muzzle.position.copy(origin);
+    kick = slot === 3 ? .27 : .12;
+  }
+
+  function update(head, orientation, dt, time) {
     const k = 1 - Math.exp(-18 * dt);
     for (const mon of monsters.values()) {
       const p = mon.mesh.position.lerp(mon.target, k);
@@ -109,20 +136,28 @@ export function createWorld() {
     for (let i = tracers.length - 1; i >= 0; i--) {
       const tr = tracers[i];
       tr.t -= dt;
-      tr.line.material.opacity = Math.max(0, tr.t / .14);
+      tr.line.material.opacity = Math.max(0, tr.t / tr.duration);
       if (tr.t <= 0) {
         scene.remove(tr.line);
         tr.line.geometry.dispose(); tr.line.material.dispose();
         tracers.splice(i, 1);
       }
     }
-    muzzle.intensity = Math.max(0, (kick - .05) * 55);
-    gun.rotation.x = kick;
-    gun.position.z = kick * .2;
+    indicators(monsters, head, orientation, time, weapon);
+    slash.update(dt, time, weapon === 1 && gunPose.visible);
+    const gun = models[weapon];
+    if (weapon === 1) {
+      muzzle.intensity = 0;
+    } else {
+      muzzle.intensity = Math.max(0, (kick - (weapon === 3 ? .17 : .05)) * 75);
+      gun.rotation.x = kick;
+      gun.position.z = kick * .24;
+    }
     kick = Math.max(0, kick - dt);
     scene.background.copy(sky).lerp(damageColor, flash / .3);
     flash = Math.max(0, flash - dt);
   }
 
-  return { scene, game, gunPose, firstPerson, enemies, monsters, hit, shot, update, applyState };
+  return { scene, game, gunPose, firstPerson, enemies, monsters, hit, attack, update, applyState,
+    equip, get weapon() { return weapon; } };
 }
