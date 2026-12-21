@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
-export const SPAWN_R = 10;
+import { obstacles, medkits, RADIUS } from './arena.js';
 
 // Einmal erzeugte, kachelbare Oberflächen. Auf beiden Geräten dieselbe Körnung.
 function surface(size, paint) {
@@ -69,8 +69,8 @@ export function buildArena(scene) {
     mesh.position.y = 0.012;
     scene.add(mesh);
   }
-  ring(SPAWN_R + 0.06, 0.12, 0xffc247);
-  ring(SPAWN_R + 0.28, 0.025, 0xec8b2c);
+  ring(13.23, .11, 0xffc247);
+  ring(13, .025, 0xec8b2c);
   ring(0.65, 0.045, 0x50e1ff);
   ring(12.8, 0.08, 0x5495a8);
 
@@ -93,10 +93,11 @@ export function buildArena(scene) {
     g.fillRect(0, 112, 6, 280);
   });
   panels.repeat.x = 20;
-  const wall = new THREE.Mesh(new THREE.CylinderGeometry(13.6, 13.6, 4, 80, 1, true),
+  const wall = new THREE.Mesh(new THREE.CylinderGeometry(RADIUS, RADIUS, 4, 80, 1, true),
     new THREE.MeshBasicMaterial({ map: panels, side: THREE.BackSide }));
   wall.position.y = 2;
   scene.add(wall);
+  return furnish(scene);
 }
 
 // Starre Teile eines Modells teilen sich Geometrie und Material pro Gelenk.
@@ -334,4 +335,120 @@ function makeKatana() {
     katana.add(ornament);
   }
   return katana;
+}
+
+
+function furnish(scene) {
+  const scuffs = surface(128, (g, r) => {
+    g.fillStyle = '#e2e7ec'; g.fillRect(0, 0, 128, 128);
+    grit(g, r, 4200, 3);
+    for (let i = 0; i < 20; i++) {
+      g.fillStyle = '#48382a28'; g.fillRect(r() * 128, r() * 128, 1, r() * 45);
+    }
+  });
+  const panels = new THREE.MeshStandardMaterial({ map: scuffs, vertexColors: true, roughness: .68 });
+  const steel = 0x273342, edge = 0x748b9a, gold = 0xffb740;
+  const boxes = [], lights = [];
+  const cover = [];
+  for (const b of obstacles) {
+    const { x, z, w, d, h } = b;
+    cover.push(new THREE.Box3(new THREE.Vector3(b.left, 0, b.near), new THREE.Vector3(b.right, h, b.far)));
+    boxes.push([0x13202b, w + .25, .02, d + .25, x, .006, z]);
+    const core = b.type === 'core', rail = b.type === 'rail';
+    const color = core ? 0x23566b : rail ? 0x667683 : 0xb35b32;
+    boxes.push([color, w - .07, h - .09, d - .07, x, h / 2, z],
+      [steel, w + .008, .13, d + .008, x, .075, z], [steel, w + .008, .11, d + .008, x, h - .055, z],
+      [color, w - .2, .05, d - .2, x, h, z]);
+    for (const a of [-1, 1]) {
+      for (const c of [-1, 1]) {
+        boxes.push([edge, .13, h, .13, x + a * (w - .13) / 2, h / 2, z + c * (d - .13) / 2]);
+      }
+      if (!core && !rail) {
+        boxes.push([steel, .095, h + .04, d, x + w * .28 * a, h / 2, z],
+          [steel, w, h + .04, .095, x, h / 2, z + d * .28 * a],
+          [0xe8c999, w * .32, .16, .025, x, h * .69, z + a * (d / 2 - .028)]);
+      }
+      if (core) {
+        for (const c of [-1, 1]) {
+          lights.push([0x44effa, .065, h * .67, .025, x + c * .49, h * .53, z + a * .75],
+            [0x44effa, .025, h * .67, .065, x + a * .75, h * .53, z + c * .49]);
+        }
+        for (let j = 0; j < 7; j++) {
+          boxes.push([steel, .68, .067, .055, x, 1.08 + j * .16, z + a * .75],
+            [steel, .055, .067, .68, x + a * .75, 1.08 + j * .16, z]);
+        }
+      }
+    }
+    if (core) {
+      lights.push([0x67f2ff, .82, .02, .82, x, h + .036, z]);
+      boxes.push([steel, .65, .025, .65, x, h + .05, z]);
+    }
+    if (rail) {
+      for (let i = -3; i <= 3; i++) {
+        const offset = i * .12;
+        boxes.push([gold, w > d ? .19 : w + .018, .19, w > d ? d + .018 : .19,
+          x + (w > d ? w * offset : 0), h - .065, z + (w > d ? 0 : d * offset)]);
+      }
+    }
+  }
+  scene.add(parts(panels, boxes), parts(glow, lights));
+  const kits = medkits.map(({ x, z }) => {
+    const kit = new THREE.Group();
+    kit.add(parts(panels, [
+      [0x097960, .62, .46, .42, 0, 0, 0],
+      [0x213342, .36, .095, .09, 0, -.24, 0],
+    ], .035));
+    kit.add(parts(glow, [
+      [0x95ffe1, .32, .09, .43, 0, 0, 0], [0x95ffe1, .09, .32, .43, 0, 0, 0],
+      [0xaaffca, .62, .02, .09, 0, .237, 0], [0xaaffca, .09, .02, .39, 0, .237, 0],
+    ]));
+    const pad = new THREE.Mesh(new THREE.RingGeometry(.44, .49, 32),
+      new THREE.MeshBasicMaterial({ color: 0x4effa9 }));
+    pad.rotation.x = -Math.PI / 2;
+    const group = new THREE.Group();
+    group.position.set(x, .033, z);
+    group.add(kit, pad);
+    scene.add(group);
+    return { kit, group };
+  });
+  function animateKits(active, time) {
+    kits.forEach(({ kit, group }, i) => {
+      group.visible = active[i];
+      kit.position.y = .52 + .08 * Math.sin(time * 2 + i);
+      kit.rotation.y = time * 1.4;
+    });
+  }
+  return { cover, animateKits };
+}
+
+export function makeAvatar(color) {
+  const model = new THREE.Group();
+  const armor = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .58 });
+  const torso = parts(armor, [
+    [0x243145, .5, .67, .32, 0, .96, 0],
+    [color, .59, .39, .37, 0, 1.17, 0],
+    [color, .415, .42, .42, 0, 1.58, 0],
+    [0x172431, .43, .18, .16, 0, 1.59, -.15],
+    ...[-1, 1].map(s => [0x263953, .15, .16, .52, .31 * s, 1.19, -.19]),
+  ], .035);
+  torso.add(parts(glow, [[0x8cfff9, .34, .05, .02, 0, 1.6, -.236]]));
+  model.add(torso);
+  const legs = [-1, 1].map(s => {
+    const leg = parts(armor, [[0x324355, .2, .64, .22, 0, -.32, 0],
+      [0x162435, .22, .15, .29, 0, -.61, -.034]], .02);
+    leg.position.set(s * .14, .69, 0);
+    model.add(leg);
+    return leg;
+  });
+  let step = 0;
+  function pose(position, yaw, dt) {
+    const speed = Math.min(1, Math.hypot(model.position.x - position.x, model.position.z - position.z) / Math.max(dt * 3, .01));
+    step += dt * 10;
+    model.position.set(position.x, 0, position.z);
+    model.rotation.y = yaw;
+    legs[0].rotation.x = Math.sin(step) * speed * .52;
+    legs[1].rotation.x = -legs[0].rotation.x;
+    torso.position.y = Math.abs(legs[0].rotation.x) * .075 + position.y - 1.6;
+  }
+  return { model, pose };
 }

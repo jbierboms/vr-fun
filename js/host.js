@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { createHost, randomCode } from './net.js';
-import { SPAWN_R } from './models.js';
+import { makeAvatar } from './models.js';
+import { desktopControls } from './controls.js';
+import { canSpawn, RADIUS } from './arena.js';
 import { createWorld } from './world.js';
 import { Simulation } from './simulation.js';
 import { weapons } from './weapons.js';
@@ -19,6 +21,12 @@ export function startHost(hud) {
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   document.body.appendChild(renderer.domElement);
+  const walker = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, .05, 100);
+  walker.position.set(0, 1.65, 8);
+  const hunter = makeAvatar(0x219cdc);
+  const master = makeAvatar(0x9d58f6);
+  scene.add(hunter.model, master.model);
+  let roaming = false;
   const camera = new THREE.OrthographicCamera();
   camera.position.set(0, 50, 0);
   camera.up.set(0, 0, -1);
@@ -42,15 +50,18 @@ export function startHost(hud) {
   function resize() {
     const a = innerWidth / innerHeight;
     renderer.setSize(innerWidth, innerHeight);
+    walker.aspect = a;
+    walker.updateProjectionMatrix();
     const width = preview.clientWidth || 320;
     monitor.setSize(width, Math.round(width * 9 / 16));
     const bounds = preview.getBoundingClientRect();
     // Bei schmalen Fenstern bleibt der Spawn-Ring unterhalb der Anzeigen.
-    const topInset = a < 1.45 ? Math.min(innerHeight * .33, Math.max(130, bounds.bottom)) : 0;
-    const scale = 26 / Math.min(innerWidth, innerHeight - topInset);
+    const topInset = a < 1.65 ? Math.min(innerHeight * .38, Math.max(155, bounds.bottom)) : 0;
+    const scale = 29 / Math.min(innerWidth, innerHeight - topInset);
     const w = innerWidth * scale / 2, h = (innerHeight - topInset) * scale / 2;
     Object.assign(camera, { left: -w, right: w, top: h + topInset * scale, bottom: -h, near: .1, far: 100 });
     camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
   }
   resize();
   addEventListener('resize', resize);
@@ -69,6 +80,7 @@ export function startHost(hud) {
   const viewCone = marker(new THREE.CircleGeometry(2.5, 32, Math.PI / 4, Math.PI / 2), 0x43cfff, .22);
   const ghost = marker(new THREE.CircleGeometry(.43, 24), 0xff5448, .65);
   ghost.visible = false;
+  scene.add(ghost);
   const gunLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
     new THREE.LineBasicMaterial({ color: 0x91f6ff }));
   markers.add(gunLine);
@@ -142,18 +154,18 @@ export function startHost(hud) {
     } else if (msg.t === 'shot' && !document.hidden) {
       world.attack(msg.weapon || 2, new THREE.Vector3().fromArray(msg.o),
         (msg.ends || [msg.e]).map(p => new THREE.Vector3().fromArray(p)),
-        msg.impacts?.map(p => new THREE.Vector3().fromArray(p)), msg.manual);
+        msg.impacts?.map(p => new THREE.Vector3().fromArray(p)), msg.manual, msg.combo);
     }
   }
 
   function openRoom() {
     const peer = createHost(code, {
-      onReady: () => { netStatus = 'Warte auf VR-Spieler…'; renderHud(); },
+      onReady: () => { netStatus = 'Warte auf den Schützen…'; renderHud(); },
       onConn: (c) => {
         conn?.close();
         resumeHost();
         conn = c;
-        netStatus = 'VR-Spieler verbunden';
+        netStatus = 'Schütze verbunden';
         renderHud();
         c.on('data', msg => { if (conn === c) onMessage(msg); });
         c.send(state);
@@ -164,7 +176,7 @@ export function startHost(hud) {
           gunPose.visible = false;
           preview.classList.remove('live');
           previewStatus.textContent = 'Warte auf Spieler';
-          netStatus = 'VR-Spieler getrennt. Warte…';
+          netStatus = 'Schütze getrennt. Warte…';
           renderHud();
         });
       },
@@ -177,31 +189,66 @@ export function startHost(hud) {
     renderHud();
   }
 
-  function spawnAt(angle) {
-    if (!game.over) command({ t: 'spawn', x: Math.cos(angle) * SPAWN_R, z: Math.sin(angle) * SPAWN_R });
-  }
   function restart() { command({ t: 'restart' }); }
+  function randomSpawn() {
+    for (let i = 0; i < 40; i++) {
+      const r = Math.sqrt(Math.random()) * RADIUS, a = Math.random() * 2 * Math.PI;
+      const x = r * Math.cos(a), z = r * Math.sin(a);
+      if (canSpawn(x, z, head)) { command({ t: 'spawn', x, z }); return; }
+    }
+  }
 
-  // ---------- Eingabe ----------
+  // Karte und Egoperspektive verwenden denselben Boden und dieselbe Platzierungsprüfung.
+  const canvas = renderer.domElement;
   const raycaster = new THREE.Raycaster();
   const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-  const tmp = new THREE.Vector3();
-  function angleFromEvent(ev) {
-    const ndc = new THREE.Vector2((ev.clientX / innerWidth) * 2 - 1, -(ev.clientY / innerHeight) * 2 + 1);
-    raycaster.setFromCamera(ndc, camera);
-    raycaster.ray.intersectPlane(ground, tmp);
-    return Math.atan2(tmp.z, tmp.x);
+  const target = new THREE.Vector3(), contact = new THREE.Vector3();
+  const mouse = new THREE.Vector2(), center = new THREE.Vector2();
+  let inside = false, lastMaster = -Infinity;
+  function aimSpawn() {
+    raycaster.setFromCamera(roaming ? center : mouse, roaming ? walker : camera);
+    const ray = raycaster.ray;
+    ghost.visible = false;
+    if (game.over || !ray.intersectPlane(ground, target) || Math.hypot(target.x, target.z) > RADIUS) return false;
+    if (roaming && world.cover.some(box => ray.intersectBox(box, contact) &&
+        contact.distanceToSquared(ray.origin) < target.distanceToSquared(ray.origin))) return false;
+    ghost.position.set(target.x, .046, target.z);
+    ghost.visible = true;
+    const valid = canSpawn(target.x, target.z, head);
+    ghost.material.color.setHex(valid ? 0x41ffbf : 0xff443b);
+    return valid;
   }
-  renderer.domElement.addEventListener('pointermove', (ev) => {
-    const a = angleFromEvent(ev);
-    ghost.visible = !game.over;
-    ghost.position.set(Math.cos(a) * SPAWN_R, 0.035, Math.sin(a) * SPAWN_R);
+  function place() {
+    if (aimSpawn()) command({ t: 'spawn', x: target.x, z: target.z });
+  }
+  function setMode(value) {
+    roaming = value;
+    inside = ghost.visible = false;
+    if (roaming) {
+      controls.capture();
+      lastMaster = -Infinity;
+    } else {
+      controls.unlock();
+      if (conn?.open) conn.send({ t: 'master', p: null });
+    }
+    renderHud();
+  }
+  addEventListener('keydown', e => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.repeat) return;
+    if (e.code === 'Space') { e.preventDefault(); if (!game.over) randomSpawn(); }
+    if (e.code === 'KeyR') restart();
+    if (e.code === 'KeyM') setMode(!roaming);
+    if (!roaming && ['KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(e.code)) setMode(true);
   });
-  renderer.domElement.addEventListener('pointerleave', () => { ghost.visible = false; });
-  renderer.domElement.addEventListener('pointerdown', (ev) => spawnAt(angleFromEvent(ev)));
-  addEventListener('keydown', (ev) => {
-    if (ev.code === 'Space') { ev.preventDefault(); spawnAt(Math.random() * Math.PI * 2); }
-    if (ev.code === 'KeyR') restart();
+  const controls = desktopControls(canvas, walker, () => roaming, place);
+  function point(e) {
+    mouse.set(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2);
+    inside = true;
+  }
+  canvas.addEventListener('pointermove', point);
+  canvas.addEventListener('pointerleave', () => { inside = ghost.visible = false; });
+  canvas.addEventListener('pointerdown', e => {
+    if (!roaming && e.button === 0) { point(e); place(); }
   });
 
   // ---------- HUD ----------
@@ -210,10 +257,12 @@ export function startHost(hud) {
     hud.innerHTML = `
       <div class="room">Raum-Code <b class="code">${code}</b></div>
       <div class="status"></div>
-      <div class="hp">VR-Spieler HP: ${game.hp}</div>
+      <div class="hp">Schütze · HP: ${game.hp}</div>
       <div>Abschüsse: ${game.score} · Monster: ${state.m.length}</div>
-      ${game.over ? '<div><b>VR-Spieler besiegt!</b><br><button id="restart">Neustart (R)</button></div>' :
-        '<small>Klick zum Spawnen<br>Leertaste für zufällige Position</small>'}`;
+      ${game.over ? '<div><b>Schütze besiegt!</b><br><button id="restart">Neustart (R)</button></div>' :
+        '<small>' + (roaming ? 'WASD · Shift zum Sprinten<br>Auf den Boden zielen und klicken' : 'Klick auf freien Boden<br>Leertaste für zufällige Position') + '</small>'}
+      <button id="mode">${roaming ? 'Zur Karte' : 'Mitlaufen'} · M</button>`;
+    hud.querySelector('#mode').onclick = () => setMode(!roaming);
     hud.querySelector('.status').textContent = netStatus;
     const b = document.getElementById('restart');
     if (b) b.onclick = restart;
@@ -226,6 +275,11 @@ export function startHost(hud) {
   renderer.setAnimationLoop((now) => {
     tick();
     const dt = clock.getDelta();
+    controls.update(dt);
+    if (roaming && conn?.open && now - lastMaster >= 50) {
+      conn.send({ t: 'master', p: walker.position.toArray(), yaw: controls.yaw });
+      lastMaster = now;
+    }
     const k = 1 - Math.exp(-32 * dt);
     eye.position.lerp(head, k);
     eye.quaternion.slerp(headQ, k);
@@ -251,11 +305,21 @@ export function startHost(hud) {
       ring.position.set(p.x, .03, p.z);
     }
 
-    scene.background = mapColor;
-    scene.fog = null;
-    markers.visible = true;
+    hunter.pose(eye.position, viewCone.rotation.y, dt);
+    master.pose(walker.position, controls.yaw, dt);
+    hunter.model.visible = roaming && walker.position.distanceTo(eye.position) > .62;
+    master.model.visible = false;
+    if (roaming) {
+      walker.updateMatrixWorld();
+      controls.reticle.classList.toggle('valid', aimSpawn());
+    } else if (inside) aimSpawn();
+    scene.background = roaming ? sky : mapColor;
+    scene.fog = roaming ? fog : null;
+    markers.visible = !roaming;
     world.firstPerson.visible = false;
-    renderer.render(scene, camera);
+    renderer.render(scene, roaming ? walker : camera);
+    hunter.model.visible = ghost.visible = false;
+    master.model.visible = roaming && walker.position.distanceTo(eye.position) > .6;
 
     scene.background = sky;
     scene.fog = fog;

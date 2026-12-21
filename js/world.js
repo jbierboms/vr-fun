@@ -6,10 +6,10 @@ import { createSlash } from './katana.js';
 // Die Brille und die Vorschau zeichnen dieselbe Welt aus den Spieldaten.
 export function createWorld() {
   const scene = new THREE.Scene();
-  buildArena(scene);
+  const { cover, animateKits } = buildArena(scene);
   const sky = scene.background.clone();
   const damageColor = new THREE.Color(0x9e2836);
-  const game = { hp: 100, score: 0, over: false };
+  const game = { hp: 100, score: 0, over: false, kits: [true, true, true] };
   const monsters = new Map();
   const killed = new Set();
   const enemies = new THREE.Group();
@@ -32,24 +32,23 @@ export function createWorld() {
   const muzzle = new THREE.PointLight(0xffaa44, 0, 3);
   firstPerson.add(gunPose, muzzle);
   const canvas = document.createElement('canvas');
-  canvas.width = 512; canvas.height = 144;
+  canvas.width = 512; canvas.height = 80;
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  const board = new THREE.Mesh(new THREE.PlaneGeometry(1.9, .535),
-    new THREE.MeshBasicMaterial({ map: texture, transparent: true }));
-  board.position.set(0, 2.65, -4);
+  const board = new THREE.Mesh(new THREE.PlaneGeometry(.72, .1125),
+    new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthTest: false, depthWrite: false, fog: false }));
+  board.renderOrder = 20;
   firstPerson.add(board);
 
   function drawBoard() {
     const g = canvas.getContext('2d');
-    g.clearRect(0, 0, 512, 144);
-    g.fillStyle = '#09111ee6'; g.fillRect(0, 0, 512, 144);
+    g.clearRect(0, 0, 512, 80);
+    g.fillStyle = '#09111ee6'; g.fillRect(0, 0, 512, 80);
     g.fillStyle = game.over ? '#ff6955' : '#48e5d7'; g.fillRect(0, 0, 512, 5);
     g.textAlign = 'center';
-    g.font = 'bold 45px system-ui';
-    g.fillStyle = '#ff836c'; g.fillText(game.over ? 'GAME OVER' : 'HP ' + game.hp, 256, 65);
-    g.font = '30px system-ui';
-    g.fillStyle = '#edf7ff'; g.fillText('Abschüsse  ' + game.score, 256, 114);
+    g.font = 'bold 34px system-ui';
+    g.fillStyle = '#ff836c'; g.fillText(game.over ? 'GAME OVER' : 'HP ' + game.hp, 122, 54);
+    g.fillStyle = '#edf7ff'; g.fillText('Abschüsse  ' + game.score, 372, 54);
     texture.needsUpdate = true;
   }
   drawBoard();
@@ -88,6 +87,7 @@ export function createWorld() {
     if (msg.hp < game.hp) flash = .3;
     const changed = msg.hp !== game.hp || msg.score !== game.score || msg.over !== game.over;
     game.hp = msg.hp; game.score = msg.score; game.over = msg.over;
+    if (msg.kits) game.kits = msg.kits;
     if (changed) drawBoard();
     return changed;
   }
@@ -109,9 +109,9 @@ export function createWorld() {
     tracers.push({ line, duration, t: duration });
   }
 
-  function attack(slot, origin, ends, impacts = [], manual = false) {
+  function attack(slot, origin, ends, impacts = [], manual = false, combo = 1) {
     equip(slot);
-    if (slot === 1) slash.swing(manual);
+    if (slot === 1) slash.swing(manual, combo, impacts.length > 0);
     effect(ends.flatMap(end => [origin, end]), 0xffde81, .11);
     const sparks = [];
     for (const point of impacts) {
@@ -120,12 +120,13 @@ export function createWorld() {
         sparks.push(point.clone().addScaledVector(v, .06), point.clone().addScaledVector(v, .13 + Math.random() * .24));
       }
     }
-    effect(sparks, slot === 1 ? 0x7efff8 : 0xffad48, .19);
+    effect(sparks, slot === 1 && combo !== 3 ? 0x7efff8 : 0xffad48, .19);
     muzzle.position.copy(origin);
     kick = slot === 3 ? .27 : .12;
   }
 
   function update(head, orientation, dt, time) {
+    animateKits(game.kits, time);
     const k = 1 - Math.exp(-18 * dt);
     for (const mon of monsters.values()) {
       const p = mon.mesh.position.lerp(mon.target, k);
@@ -144,6 +145,8 @@ export function createWorld() {
       }
     }
     indicators(monsters, head, orientation, time, weapon);
+    board.position.set(0, .87, -1.6).applyQuaternion(orientation).add(head);
+    board.quaternion.copy(orientation);
     slash.update(dt, time, weapon === 1 && gunPose.visible);
     const gun = models[weapon];
     if (weapon === 1) {
@@ -158,6 +161,6 @@ export function createWorld() {
     flash = Math.max(0, flash - dt);
   }
 
-  return { scene, game, gunPose, firstPerson, enemies, monsters, hit, attack, update, applyState,
+  return { scene, game, gunPose, firstPerson, cover, enemies, monsters, hit, attack, update, applyState,
     equip, get weapon() { return weapon; } };
 }

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { clearPath } from './arena.js';
 
 export const weapons = {
   1: { name: 'Katana', cooldown: 125, length: 0, vibration: .5 },
@@ -14,13 +15,15 @@ const pellets = [[0, 0], ...Array.from({ length: 12 }, (_, i) => {
 })];
 const ray = new THREE.Raycaster();
 
-export function strike(world, head, origin, aim) {
+export function strike(world, head, origin, aim, combo = 1) {
   const ids = [], ends = [], impacts = [];
   if (world.weapon === 1) {
     const forward = aim.clone().setY(0).normalize();
     for (const [id, enemy] of world.monsters) {
       const delta = enemy.mesh.position.clone().sub(head).setY(0);
-      if (delta.length() > 2.3 || forward.dot(delta.normalize()) < .42) continue;
+      const wide = combo === 3;
+      if (delta.length() > (wide ? 2.95 : 2.35) || forward.dot(delta.normalize()) < (wide ? .02 : .47)) continue;
+      if (!clearPath(head, enemy.mesh.position, .02)) continue;
       impacts.push(enemy.mesh.position.clone().setY(1.2));
       ids.push(world.hit(enemy.mesh));
     }
@@ -31,8 +34,18 @@ export function strike(world, head, origin, aim) {
       const dir = new THREE.Vector3(x, y, -1).normalize().applyQuaternion(rotation);
       ray.set(origin, dir);
       const [hit] = ray.intersectObject(world.enemies, true);
-      ends.push(hit ? hit.point : origin.clone().addScaledVector(dir, 30));
-      if (!hit) continue;
+      const end = hit ? hit.point.clone() : origin.clone().addScaledVector(dir, 30);
+      const contact = new THREE.Vector3();
+      let blocked = false;
+      for (const box of world.cover) {
+        if (box.containsPoint(origin) || (ray.ray.intersectBox(box, contact) &&
+            contact.distanceToSquared(origin) < end.distanceToSquared(origin))) {
+          blocked = true;
+          end.copy(box.containsPoint(origin) ? origin : contact);
+        }
+      }
+      ends.push(end);
+      if (!hit || blocked) continue;
       let root = hit.object;
       while (root.parent !== world.enemies) root = root.parent;
       if (!targets.has(root)) impacts.push(hit.point);
@@ -58,7 +71,7 @@ export function enableAudio() {
   if (audio.state === 'suspended') audio.resume();
 }
 
-export function playAttack(slot, hit) {
+export function playAttack(slot, hit, combo = 1) {
   enableAudio();
   if (!audio) return;
   const start = audio.currentTime;
@@ -88,7 +101,8 @@ export function playAttack(slot, hit) {
     source.stop(t + duration);
   }
   if (slot === 1) {
-    const pitch = .87 + Math.random() * .28;
+    const pitch = (combo === 3 ? .63 : combo === 2 ? 1.18 : .92) + Math.random() * .12;
+    if (combo === 3) layer(.01, .27, .38, 170, 45, 'triangle');
     layer(0, .22, .58, 900 * pitch, 6100 * pitch);
     layer(.025, .14, .34, 4000, 390);
     layer(.018, .13, .12, 570 * pitch, 150, 'sine');
