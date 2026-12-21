@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Monster Arena</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+      "peerjs": "https://cdn.jsdelivr.net/npm/peerjs@1.5.4/+esm"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="menu" class="panel">
+    <h1>Monster Arena</h1>
+    <p>PC spawnt Monster, VR-Spieler schießt.</p>
+    <button id="btnHost">PC: Monster-Meister (Raum erstellen)</button>
+    <div class="row">
+      <input id="codeInput" maxlength="4" placeholder="CODE" autocomplete="off">
+      <button id="btnVR">VR: Beitreten</button>
+    </div>
+    <p id="menuStatus"></p>
+  </div>
+  <div id="hud" class="panel" hidden></div>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

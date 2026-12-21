@@ -1,0 +1,13 @@
+html, body { margin: 0; height: 100%; overflow: hidden; background: #111; color: #eee; font-family: system-ui, sans-serif; }
+canvas { display: block; }
+.panel { position: absolute; background: rgba(0,0,0,.7); border-radius: 10px; padding: 16px 20px; }
+#menu { top: 50%; left: 50%; transform: translate(-50%, -50%); text-align: center; min-width: 320px; }
+#menu h1 { margin: 0 0 8px; }
+#menu button, #menu input { font-size: 18px; padding: 10px 14px; margin: 6px; border-radius: 6px; border: none; }
+#menu button { background: #3a7; color: #fff; cursor: pointer; }
+#menu input { width: 90px; text-transform: uppercase; text-align: center; letter-spacing: 3px; }
+.row { display: flex; justify-content: center; align-items: center; }
+#hud { top: 12px; left: 12px; font-size: 16px; line-height: 1.5; max-width: 340px; }
+#hud .code { font-size: 40px; font-weight: bold; letter-spacing: 6px; color: #fd5; }
+#hud .hp { color: #f66; font-weight: bold; }
+#hud button { font-size: 16px; padding: 6px 12px; margin-top: 6px; }
